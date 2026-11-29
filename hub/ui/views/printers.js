@@ -233,7 +233,8 @@ async function grid(ctx, root) {
   let last = '';
   const refresh = () => { last = ''; poll(); };
   // Shared printers are for HA admins: the install acts as one identity on the host. A failed read leaves the list out.
-  const shared = () => (ctx.isAdmin() ? api.remotePrinters().catch(() => []) : []);
+  // An answer cut by a reload parses as null: treat anything but a list as no shared printers.
+  const shared = () => (ctx.isAdmin() ? api.remotePrinters().then((r) => (Array.isArray(r) ? r : []), () => []) : []);
   let ps = null, rps = [], remote = null;
   const draw = () => {
     const sig = JSON.stringify([ps, rps]);
