@@ -42,7 +42,8 @@ async function send(method, path, body, raw) {
   }
   let r;
   try { r = await fetch(path, init); } catch (e) { throw restarting(new ApiError(0, 'Network error: ' + e.message), UNREACHABLE); }
-  const data = await r.json().catch(() => null);
+  let cut = false;
+  const data = await r.json().catch(() => { cut = true; return null; });
   if (r.ok && method !== 'GET') forget(path);
   if (!r.ok) {
     // Home Assistant answers 502 to 504 while it restarts: the hub marks its own answer retry, the gateway sends a page.
@@ -50,6 +51,8 @@ async function send(method, path, body, raw) {
     const err = new ApiError(r.status, (data && data.error) || 'HTTP ' + r.status);
     throw gateway ? restarting(err) : err;
   }
+  // A body cut by a reload or a dropped connection must not become an empty list, and must not replace the cached one.
+  if (cut && r.ok && method === 'GET') throw new ApiError(r.status, 'Incomplete answer from the app. This page tries again.');
   return data ?? {};
 }
 

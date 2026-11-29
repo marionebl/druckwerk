@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.45.2 (unreleased)
+
+- A list answer cut by a reload or a dropped connection no longer counts as an empty list, and no longer replaces the cached list. Before, the Printers page could show no printers until the next good answer.
+
 ## 3.45.1 (unreleased)
 
 - Printers page: a shared printers answer that is not a list (cut by a reload) no longer hides the local printer cards.
