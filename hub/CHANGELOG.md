@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.44.0 (unreleased)
+
+- Auto-start: when the plate check finds the plate taken or is unsure, the job no longer stops for good. Auto-start checks the plate again every 5 minutes and starts the job once a check finds it empty. The admins get one notification for the hold, not one per check.
+- Job rows show the time of the next plate check (`auto_recheck_at`). A failed start still waits for a person.
+
 ## 3.43.0 (unreleased)
 
 - Shared queue, host side (`hub/SHARED_QUEUE.md`): the Access view has a Peers section (add a peer and copy its pairing code once, list, remove), and a peer can be chosen in the grant form. A peer acts as `peer:<id>`, is never an admin, and works under its grants.

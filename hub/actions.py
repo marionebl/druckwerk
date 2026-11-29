@@ -644,7 +644,7 @@ def duration(seconds):
 
 def job_summary(job):
     keys = ("id", "kind", "name", "file", "state", "target", "printer", "model", "owner_name", "grams", "print_seconds", "cost",
-            "error", "options", "created_at", "started_at", "finished_at", "auto_start", "auto_wait", "auto_hold", "plate_check", "expected_start")
+            "error", "options", "created_at", "started_at", "finished_at", "auto_start", "auto_wait", "auto_hold", "auto_recheck_at", "plate_check", "expected_start")
     out = {k: job[k] for k in keys if k in job}
     if job.get("print_seconds"):
         out["print_time"] = duration(job["print_seconds"])

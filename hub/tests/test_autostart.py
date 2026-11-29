@@ -84,8 +84,41 @@ def test_anything_but_empty_holds_the_job_and_asks_the_admins_also_when_away(hub
     assert ("druckwerk_auto_start_held" in [e for e, _ in hub.ha.events])
     (service, data), = [n for n in notes(hub) if n[0] == "mobile_app_ada"]
     assert data["message"].startswith("Auto-start stopped for a.")
+    assert data["message"].endswith("It checks the plate again every 5 minutes and starts when it is clear.")
     assert data["data"]["actions"][0]["action"] == "DRUCKWERK_START_%s_%s" % (SERIAL, job["id"])
-    run(hub)  # a held job is not checked again
+    run(hub)  # not checked again before the recheck time
+    assert len(ai_calls(hub)) == 1 and j["auto_recheck_at"] == hub.now + 300
+
+
+def test_a_taken_plate_is_checked_again_every_5_minutes_and_starts_once_empty(hub):
+    model_says(hub, "not_empty", "a print is on the plate")
+    job = armed_job(hub)
+    run(hub)
+    hub.now += 299
+    run(hub)
+    assert len(ai_calls(hub)) == 1
+    hub.now += 1
+    run(hub)
+    hub.app.notifier.flush()
+    assert len(ai_calls(hub)) == 2 and hub.sent() == []
+    assert len([n for n in notes(hub) if n[0] == "mobile_app_ada"]) == 1  # one notice for the hold, none per recheck
+    assert job_now(hub, job["id"])["auto_recheck_at"] == hub.now + 300
+    model_says(hub, "empty", "the plate is clear")
+    hub.now += 300
+    run(hub)
+    j = job_now(hub, job["id"])
+    assert len(hub.sent()) == 1 and j["state"] == "starting" and not j.get("auto_hold") and j["plate_check"]["result"] == "empty"
+
+
+def test_a_failed_start_is_not_retried(hub):
+    model_says(hub, "empty")
+    job = armed_job(hub)
+    hub.app.queue.start = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("upload refused"))
+    run(hub)
+    j = job_now(hub, job["id"])
+    assert j["auto_hold"] == "Start failed: upload refused" and not j.get("auto_recheck_at")
+    hub.now += 3600
+    run(hub)
     assert len(ai_calls(hub)) == 1
 
 

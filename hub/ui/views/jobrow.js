@@ -23,6 +23,7 @@ export function expectedText(j, now = Date.now()) {
   if (j.state !== 'queued') return '';
   if (j.expected_start == null) return 'Start time unknown';
   const soon = j.expected_start * 1000 <= now + 60000, auto = j.auto_start && !j.auto_hold;
+  if (j.auto_start && j.auto_hold && j.auto_recheck_at) return soon ? 'Starts when the plate is clear' : `Starts about ${when(j.expected_start, now)} if the plate is clear`;
   if (auto) return soon ? (j.auto_wait ? `Starts when ${j.auto_wait}` : 'Starts now') : `Starts about ${when(j.expected_start, now)}`;
   return soon ? 'Ready now (start by hand)' : `Ready about ${when(j.expected_start, now)} (start by hand)`;
 }
@@ -66,7 +67,8 @@ export function startLines(j, o) {
   return {
     lines: [
       ex && h('small', { class: 'expected', 'data-expected': '' }, ex),
-      waiting && j.auto_hold && h('small', { class: 'auto-hold', 'data-auto-hold': '' }, `Auto-start stopped: ${j.auto_hold}`),
+      waiting && j.auto_hold && h('small', { class: 'auto-hold', 'data-auto-hold': '' }, j.auto_recheck_at
+        ? `Next plate check ${when(j.auto_recheck_at, Date.now())}. ${j.auto_hold}` : `Auto-start stopped: ${j.auto_hold}`),
       waiting && j.auto_start && !j.auto_hold && j.auto_wait && !waitsInLine && h('small', { class: 'auto-wait', 'data-auto-wait': '' }, `Auto-start waits: ${j.auto_wait}`),
     ],
     // Admins switch it; everyone else sees whether it is on.
