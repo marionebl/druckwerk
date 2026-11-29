@@ -266,7 +266,7 @@
     },
     {
       "name": "cancel_job",
-      "description": "Cancels a waiting job. Users cancel their own jobs; printer admins cancel any job. A job that already started runs on the printer and cannot be cancelled here.",
+      "description": "Cancels a job. Users cancel their own jobs; printer admins cancel any job. For a job that already started, this stops the print on the printer; a stopped print cannot be resumed.",
       "response": "optional",
       "serial_fields": [],
       "title": "Cancel job",
@@ -850,7 +850,7 @@
       },
       {
         "name": "druckwerk_cancel_job",
-        "description": "Cancel a waiting job. Users cancel their own, admins any.",
+        "description": "Cancel a job; a started job's print is stopped on the printer. Users cancel their own, admins any.",
         "annotations": {
           "read_only": false,
           "destructive": true,
@@ -1141,5 +1141,5 @@
       }
     ]
   },
-  "revision": "349d76cbd62b"
+  "revision": "aceab9bc863f"
 }

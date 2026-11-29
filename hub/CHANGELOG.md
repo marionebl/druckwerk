@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.48.0 (unreleased)
+
+- Cancel of a started job (`starting` or `printing`) now stops the print on the printer through the new bridge route `POST /api/stop/<serial>`, then ends the job as `cancelled`. Before, Druckwerk refused with "a started job runs on the printer; stop it there", and Home Assistant has no stop button for the H2S. The UI asks for a confirmation first. When the bridge refuses the stop, the job stays.
+
 ## 3.47.0 (unreleased)
 
 - Bridge: when a printer's status calls keep failing for 2 min (`DW_STATUS_DEAD`), the bridge probes the printer and restarts the printer cloud daemon when the probe gets no answer, as after a camera timeout. On 2026-11-29 every status call timed out twice for over an hour while the daemon ran; the printer showed offline until a manual app restart.

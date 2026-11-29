@@ -266,6 +266,16 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(self.s.json("POST", "/api/pause/NOPE", {})[0], 404)
         self.assertEqual(len(self.s.daemon(self.s.base, "/commands")), before + 1)
 
+    def test_05d_stop_command(self):
+        before = len(self.s.daemon(self.s.base, "/commands"))
+        st, _ = self.s.json("POST", "/api/stop/SERIAL001", {})
+        self.assertEqual(st, 200)
+        cmds = self.s.daemon(self.s.base, "/commands")
+        # The payload of the vendor slicer's command_task_abort.
+        self.assertEqual(cmds[before:], [{"print": {"command": "stop", "sequence_id": "0", "param": ""}}])
+        self.assertEqual(self.s.json("POST", "/api/stop/NOPE", {})[0], 404)
+        self.assertEqual(len(self.s.daemon(self.s.base, "/commands")), before + 1)
+
     def sent_params(self, **options):
         body = {"serial": "SERIAL001", "filename": "opt.gcode.3mf", "file_b64": base64.b64encode(b"x").decode()}
         st, d = self.s.json("POST", "/api/print", dict(body, **options))
@@ -1277,6 +1287,7 @@ class OpenPathsTest(unittest.TestCase):
     def test_remote_client_cannot_control(self):
         self.assertEqual(self.remote("POST", "/api/print", {"serial": "SERIAL001"})[0], 403)
         self.assertEqual(self.remote("POST", "/api/pause/SERIAL001", {"action": "pause"})[0], 403)
+        self.assertEqual(self.remote("POST", "/api/stop/SERIAL001", {})[0], 403)
         self.assertEqual(self.remote("DELETE", "/api/accounts/a_example_com")[0], 403)
         self.assertEqual(self.remote("GET", "/api/printers")[0], 403)
         self.assertEqual(self.s.json("GET", "/api/printers")[0], 200)  # loopback is unchanged

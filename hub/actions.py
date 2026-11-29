@@ -198,8 +198,8 @@ ACTIONS = {
     "cancel_job": {
         "title": "Cancel job",
         "description": (
-            "Cancels a waiting job. Users cancel their own jobs; printer admins cancel any job. A job"
-            " that already started runs on the printer and cannot be cancelled here."
+            "Cancels a job. Users cancel their own jobs; printer admins cancel any job. For a job that"
+            " already started, this stops the print on the printer; a stopped print cannot be resumed."
         ),
         "response": "optional",
         "serial_fields": [],
@@ -469,7 +469,7 @@ TOOLS = {
         "running jobs, optional history."), READ),
     "druckwerk_add_to_queue": ("add_to_queue", (
         "Add a job to the queue from a sliced .gcode.3mf name in the share. Does not start a print."), WRITE),
-    "druckwerk_cancel_job": ("cancel_job", "Cancel a waiting job. Users cancel their own, admins any.", CANCEL),
+    "druckwerk_cancel_job": ("cancel_job", "Cancel a job; a started job's print is stopped on the printer. Users cancel their own, admins any.", CANCEL),
     "druckwerk_reorder_job": ("reorder_job", (
         "Move a waiting job to a 0-based position. Users reorder only within their own slots, admins any."), WRITE),
     "druckwerk_move_job": ("move_job", "Change a waiting job's target printer, or to any. Admins only.", WRITE),

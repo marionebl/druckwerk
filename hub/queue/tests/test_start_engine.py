@@ -49,8 +49,8 @@ def test_force_cancel_ends_a_printing_job_as_failed(make, fake):
     job = make.add(F, target="S1")
     make.start("S1", plate_clear=True)
     job["state"] = "printing"
-    with pytest.raises(QueueError, match="stop it there"):
-        make.cancel(job["id"])
+    with pytest.raises(QueueError, match="cannot stop a print"):
+        make.cancel(job["id"])  # no stop_print: a plain cancel does not pretend
     done = make.cancel(job["id"], force=True)
     assert (done["state"], done["error"]) == ("failed", "removed by admin")
     assert make.jobs == [] and make.history[-1]["id"] == job["id"]
@@ -62,3 +62,37 @@ def test_force_cancel_does_not_touch_a_job_that_is_drying(make):
     job["state"], job["printer"] = "drying", "S1"
     with pytest.raises(QueueError, match="stop it first"):
         make.cancel(job["id"], force=True)
+
+
+@pytest.mark.parametrize("state", ["starting", "printing"])
+def test_cancel_of_a_started_job_stops_the_print_on_the_printer(make, state):
+    stopped = []
+    make.stop_print = stopped.append
+    job = make.add(F, target="S1")
+    make.start("S1", plate_clear=True)
+    job["state"] = state
+    done = make.cancel(job["id"])
+    assert stopped == ["S1"]
+    assert (done["state"], done["error"]) == ("cancelled", "stopped on the printer")
+    assert make.jobs == [] and make.history[-1]["id"] == job["id"]
+
+
+def test_a_refused_stop_keeps_the_started_job(make):
+    def refuse(serial):
+        raise RuntimeError("daemon not reachable")
+    make.stop_print = refuse
+    job = make.add(F, target="S1")
+    make.start("S1", plate_clear=True)
+    with pytest.raises(QueueError, match="could not stop the print on the printer: daemon not reachable"):
+        make.cancel(job["id"])
+    assert [j["state"] for j in make.jobs] == ["starting"] and make.history == []
+
+
+def test_cancel_while_the_file_is_sent_is_refused(make):
+    stopped = []
+    make.stop_print = stopped.append
+    job = make.add(F, target="S1")
+    job["state"], job["printer"] = "sending", "S1"
+    with pytest.raises(QueueError, match="still being sent"):
+        make.cancel(job["id"])
+    assert stopped == [] and make.jobs[0]["state"] == "sending"
