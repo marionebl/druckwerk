@@ -235,15 +235,21 @@ async function grid(ctx, root) {
   const refresh = () => { last = ''; poll(); };
   // Shared printers are for HA admins: the install acts as one identity on the host. A failed read leaves the list out.
   const shared = () => (ctx.isAdmin() ? api.remotePrinters().catch(() => []) : []);
+  let ps = null, rps = [];
+  const draw = () => {
+    const sig = JSON.stringify([ps, rps]);
+    if (sig === last) return tickAgo(list);
+    last = sig;
+    clear(list, ps.length || rps.length ? [...ps.map(card), ...rps.map((rp) => remoteCard(rp, { refresh }))] : ctx.isAdmin()
+      ? h('div', { class: 'empty' }, 'No printers yet. They appear here automatically when a logged-in cloud account has a printer. ', h('a', { href: '#/setup' }, 'Open setup'), '.')
+      : empty('No printers yet. An admin can grant you access, or add printers in the setup wizard.'));
+  };
+  // The local cards never wait for the shared ones: a slow repo read must not hold the page.
   const poll = async () => {
+    Promise.resolve(shared()).then((r) => { rps = r; if (ps) draw(); });
     try {
-      const [ps, rps] = await Promise.all([api.printers(), shared()]);
-      const sig = JSON.stringify([ps, rps]);
-      if (sig === last) return tickAgo(list);
-      last = sig;
-      clear(list, ps.length || rps.length ? [...ps.map(card), ...rps.map((rp) => remoteCard(rp, { refresh }))] : ctx.isAdmin()
-        ? h('div', { class: 'empty' }, 'No printers yet. They appear here automatically when a logged-in cloud account has a printer. ', h('a', { href: '#/setup' }, 'Open setup'), '.')
-        : empty('No printers yet. An admin can grant you access, or add printers in the setup wizard.'));
+      ps = await api.printers();
+      draw();
     } catch (e) { if (!last) clear(list, empty(e.message)); }
   };
   ctx.every(5000, poll);
