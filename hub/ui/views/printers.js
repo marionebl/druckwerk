@@ -231,17 +231,32 @@ async function grid(ctx, root) {
   root.append(h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'Printers'), h('div', { class: 'sub' }, 'Live status of your printers')),
     btn([icon('plus', 18), 'New print'], () => ctx.go('#/new'), 'primary')), list);
   let last = '';
-  ctx.every(5000, async () => {
+  const refresh = () => { last = ''; poll(); };
+  // Shared printers are for HA admins: the install acts as one identity on the host. A failed read leaves the list out.
+  const shared = () => (ctx.isAdmin() ? api.remotePrinters().catch(() => []) : []);
+  let ps = null, rps = [], remote = null;
+  const draw = () => {
+    const sig = JSON.stringify([ps, rps]);
+    if (sig === last) return remote?.tickAgo(list);
+    last = sig;
+    clear(list, ps.length || rps.length ? [...ps.map(card), ...rps.map((rp) => remote.remoteCard(rp, { refresh }))] : ctx.isAdmin()
+      ? h('div', { class: 'empty' }, 'No printers yet. They appear here automatically when a logged-in cloud account has a printer. ', h('a', { href: '#/setup' }, 'Open setup'), '.')
+      : empty('No printers yet. An admin can grant you access, or add printers in the setup wizard.'));
+  };
+  // The local cards never wait for the shared ones: a slow repo read must not hold the page.
+  const poll = async () => {
+    // Loaded only when there are shared printers: one module less on the page's first request burst.
+    Promise.resolve(shared()).then(async (r) => {
+      if (r.length) remote ??= await import('./remote.js');
+      rps = r;
+      if (ps) draw();
+    });
     try {
-      const ps = await api.printers();
-      const sig = JSON.stringify(ps);
-      if (sig === last) return;
-      last = sig;
-      clear(list, ps.length ? ps.map(card) : ctx.isAdmin()
-        ? h('div', { class: 'empty' }, 'No printers yet. They appear here automatically when a logged-in cloud account has a printer. ', h('a', { href: '#/setup' }, 'Open setup'), '.')
-        : empty('No printers yet. An admin can grant you access, or add printers in the setup wizard.'));
+      ps = await api.printers();
+      draw();
     } catch (e) { if (!last) clear(list, empty(e.message)); }
-  });
+  };
+  ctx.every(5000, poll);
 }
 
 const RECENT = 5;  // prints in the history excerpt

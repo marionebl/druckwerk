@@ -1450,7 +1450,7 @@ def walk(page, ident, base, shot, inject):
     if ident == "admin":
         go("#/access", "table")
         shot("access")
-        page.locator("label.field", has_text="Home Assistant user").locator("select").select_option(label="Jonas Example")
+        page.locator("label.field", has_text="User or peer").locator("select").select_option(label="Jonas Example")
         page.locator("label.field", has_text="Printer").locator("select").first.select_option(label="Office P1S")
         page.get_by_role("button", name="Add grant").click()
         page.wait_for_selector("text=Grant added")

@@ -34,7 +34,14 @@ const dim = (v) => (Math.round(v * 10) / 10).toString();
 export async function mount(ctx, root) {
   if (promote()) return;  // the top window is moving to this page, where threads work
   let libErr = '';
-  const [printers, spools] = await Promise.all([api.printers(), api.spools().catch((e) => { libErr = e.message; return []; })]);
+  const [printers, spools, remote] = await Promise.all([api.printers(), api.spools().catch((e) => { libErr = e.message; return []; }),
+    ctx.isAdmin() ? api.remotePrinters().catch(() => []) : []]);
+  // Shared printers of other installs, shaped like printers: the machine profile follows their model and nozzle. No AMS is visible.
+  const shared = remote.map((r) => {
+    const nozzle = r.state.nozzle ? { diameter: String(r.state.nozzle), type: '' } : null;
+    return { serial: r.serial, name: r.state.name, model: r.state.model, online: r.state.online, ams: [], nozzle, nozzles: nozzle ? [nozzle] : [], remote: true, host: r.host };
+  });
+  const everyPrinter = [...printers, ...shared];
   // tray: "unit:slot" of a loaded AMS tray; spool: id of a library spool. At most one of them is set.
   // objects: the plate (see plate.js); sel: ids of the selected ones; variants: the slices of the last run; want: the variants to slice.
   const S = { objects: [], sel: new Set(), loading: [], machine: null, machineModel: null, autoOrient: true, want: wanted(), target: null, tray: null, spool: null, bed: BEDS[0], variants: null, pick: null,
@@ -49,7 +56,7 @@ export async function mount(ctx, root) {
   const refPrinter = () => {
     if (!S.target) return null;
     if (S.target.startsWith('any:')) { const m = S.target.slice(4); return printers.find((p) => p.model === m && p.online) || printers.find((p) => p.model === m); }
-    return printers.find((p) => p.serial === S.target);
+    return everyPrinter.find((p) => p.serial === S.target);
   };
   const trays = () => (refPrinter()?.ams || []).flatMap((u) => u.trays.filter((t) => t.type).map((t) => ({ ...t, unit: u.unit })));
   const trayKey = (t) => `${t.unit}:${t.slot}`;
@@ -163,12 +170,14 @@ export async function mount(ctx, root) {
   function printerCard() {
     const opts = [...models.map((m) => ['any:' + m, `Any compatible ${m}`, (n => n + (n === 1 ? ' printer' : ' printers'))(printers.filter((p) => p.model === m).length)]),
       ...printers.map((p) => [p.serial, p.name, p.model + (p.online === false ? ' · offline' : '')])];
+    const pick = ([v, l, sub]) => h('button', { class: 'chip', 'aria-pressed': String(S.target === v), onclick: () => { S.target = v; S.tray = null; S.spool = null; S.variants = null; draw(); loadMachine(); } },
+      l, h('small', null, sub));
     defaultFil();
     return h('section', { class: 'card stack' }, h('h2', { style: 'margin:0' }, '2 · Printer and filament'),
       h('div', null, h('div', { class: 'tag', style: 'margin-bottom:6px' }, 'Target'),
-        h('div', { class: 'chips' }, opts.map(([v, l, sub]) =>
-          h('button', { class: 'chip', 'aria-pressed': String(S.target === v), onclick: () => { S.target = v; S.tray = null; S.spool = null; S.variants = null; draw(); loadMachine(); } },
-            l, h('small', null, sub))))),
+        h('div', { class: 'chips' }, opts.map(pick))),
+      shared.length > 0 && h('div', { id: 'shared-targets' }, h('div', { class: 'tag', style: 'margin-bottom:6px' }, 'Shared printers'),
+        h('div', { class: 'chips' }, shared.map((p) => pick([p.serial, p.name, `${p.model}${p.nozzle ? ' · ' + p.nozzle.diameter + ' mm' : ''} · ${p.host}${p.online === false ? ' · offline' : ''}`])))),
       S.target && filamentPicker(),
       S.target && nozzleRow(S, refPrinter(), draw),
       S.target && engineNote(),
@@ -232,7 +241,7 @@ export async function mount(ctx, root) {
   function filamentPicker() {
     const ref = refPrinter(), tr = trays(), lib = library(), sp = S.spool && spoolById(S.spool);
     const hasAms = !!ref?.ams?.length;
-    const msg = !tr.length && h('p', { class: 'muted', id: 'fil-note', style: 'margin:0' }, hasAms ? 'The AMS is empty.' : 'This printer reports no AMS.',
+    const msg = !tr.length && h('p', { class: 'muted', id: 'fil-note', style: 'margin:0' }, hasAms ? 'The AMS is empty.' : ref?.remote ? 'The AMS of a shared printer is not visible here.' : 'This printer reports no AMS.',
       lib.length ? ' Choose a spool from your filament library.' : libErr ? ` Your filament library could not be read: ${libErr}` : ' There are no spools in your filament library.');
     return h('div', { class: 'stack', style: 'gap:10px' }, h('div', { class: 'tag' }, 'Filament'),
       msg,
@@ -367,6 +376,10 @@ export async function mount(ctx, root) {
         const any = S.target.startsWith('any:');
         const r = await attempt(() => api.queueJob(v.id, { target: any ? 'any' : S.target, ...(any ? { model: S.target.slice(4) } : {}), options: S.options, ...(S.name.trim() ? { name: S.name.trim() } : {}) }));
         if (!r) return;
+        if (r.remote) {
+          toast(`Sent to ${r.host}. It shows in their queue within a minute or two.`, 'ok');
+          return ctx.go('#/printers');
+        }
         await askChanges(r);
         toast(r.state === 'pending_approval' ? 'Added. An admin needs to approve it first.' : 'Added to the queue', 'ok');
         ctx.go('#/queue');
@@ -386,7 +399,7 @@ export async function mount(ctx, root) {
 
   function draw() {
     const step = S.pick ? 5 : S.variants ? 4 : S.objects.length && S.target ? 3 : S.objects.length ? 2 : 1;
-    if (!printers.length) return clear(box, empty('You have no printer access yet. Ask an admin for a grant.'));
+    if (!everyPrinter.length) return clear(box, empty('You have no printer access yet. Ask an admin for a grant.'));
     clear(box, stepper(step), plateCard(), S.objects.length > 0 && printerCard(), S.objects.length > 0 && S.target && objectSection(), S.objects.length > 0 && sliceCard(), S.variants && compareCard(), S.pick && queueCard());
     view.update({ objects: S.objects, sel: S.sel, machine: S.machine });
   }
@@ -400,7 +413,7 @@ export async function mount(ctx, root) {
     S.prefQ = rs.quality;
     if (ALL.includes(rs.quality)) S.want.add(rs.quality);
     const any = rs.target === 'any' ? 'any:' + rs.printer_model : null;
-    S.target = any && models.includes(rs.printer_model) ? any : printers.some((p) => p.serial === rs.target) ? rs.target : null;
+    S.target = any && models.includes(rs.printer_model) ? any : everyPrinter.some((p) => p.serial === rs.target) ? rs.target : null;
     // The old filament: a library spool, or an AMS tray if it is still loaded; otherwise the default tray stays.
     const t = rs.tray || {};
     if (S.target && t.ams == null && t.spool_id != null && spoolById(String(t.spool_id))) S.spool = String(t.spool_id);

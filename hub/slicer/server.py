@@ -88,6 +88,9 @@ def trays(ams):
     return out
 
 
+extra_printers = lambda: []  # noqa: E731 - shared printers of other installs, set by the hub app
+
+
 def printers():
     status, data = http_json("GET", SENDER + "/api/printers", timeout=10)
     if status != 200 or not isinstance(data, list):
@@ -102,7 +105,7 @@ def printers():
         out.append({"serial": p["serial"], "name": p.get("name") or p["serial"], "model": model,
                     "bed": cfg["bed"], "qualities": list(cfg["quality"]),
                     "trays": trays(ams) if s == 200 else [], "online": bool(p.get("live"))})
-    return out
+    return out + extra_printers()
 
 
 def job_dir(jid):
