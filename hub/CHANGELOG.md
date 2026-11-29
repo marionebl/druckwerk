@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.50.0 (unreleased)
+
+- New print takes newer printer data while the page is open: when the fresh printer list arrives after the cached one, and every 30 s. The models on the plate stay. Before, a cached list from a moment with no printer status said "This printer reports no AMS" although the AMS was connected.
+
 ## 3.48.0 (unreleased)
 
 - Auto-start plate check: only an object of print size (a print, a part, a tool, a scraper, a tangle of filament, a blob about fingertip size or larger) counts. Dust, specks, crumbs, thin strings and residue no longer stop a print, and a blurred edge alone is no reason for "unsure".
