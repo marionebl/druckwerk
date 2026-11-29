@@ -554,7 +554,9 @@ def status(h, serial):
 TASK_STATUS = {"finish": "finished", "finished": "finished", "success": "finished", "failed": "failed", "fail": "failed",
                "cancel": "cancelled", "cancelled": "cancelled", "canceled": "cancelled", "running": "running", "printing": "running",
                # Live H2S history 2026-11-27 had only 2 (ran to the end) and 3 (ended early, failed or cancelled).
-               "2": "finished", "3": "stopped"}
+               "2": "finished", "3": "stopped",
+               # Live H2S 2026-11-29: 4 while printing, with an endTime 18 s after startTime.
+               "4": "running"}
 
 
 def epoch(value):
@@ -575,7 +577,8 @@ def normalize_task(t, serial):
     raw = t.get("status")
     status = TASK_STATUS.get(str(raw).strip().lower(), str(raw)) if raw is not None else "unknown"
     out = {"id": t.get("id"), "serial": serial, "title": t.get("title") or t.get("designTitle") or "", "status": status,
-           "status_code": raw, "started_at": epoch(t.get("startTime")), "ended_at": epoch(t.get("endTime")),
+           "status_code": raw, "started_at": epoch(t.get("startTime")),
+           "ended_at": None if status == "running" else epoch(t.get("endTime")),
            "seconds": number(t.get("costTime")), "grams": number(t.get("weight")), "cover_url": t.get("cover") or "",
            "plate": t.get("plateIndex"), "design_title": t.get("designTitle") or ""}
     # The ids that name the task's file in the cloud (the vendor slicer reads profileId from the same record).

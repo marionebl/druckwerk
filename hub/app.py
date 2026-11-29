@@ -968,7 +968,14 @@ class App:
         return out
 
     def item_frame(self, it):
-        return self.frames.match(it["serial"], it.get("started_at"), it.get("ended_at"))
+        end = None
+        if it["status"] in ("finished", "failed", "cancelled", "stopped"):
+            # The cloud's end time can be before start plus print time (seen 22 min early); the later one counts.
+            ends = [t for t in (it.get("ended_at"), it.get("started_at") and it.get("seconds") and it["started_at"] + it["seconds"]) if t]
+            end = max(ends) if ends else it.get("started_at")
+        job = it.get("job") or {}
+        names = history.names(it.get("title"), it.get("design_title"), job.get("name"), job.get("file"), job.get("source"))
+        return self.frames.match(it["serial"], it.get("started_at"), end, names)
 
     def get_history_frame(self, h, m, q, c):
         f = self.item_frame(self.history_item(c, unquote(m.group(1))))

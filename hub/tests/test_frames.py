@@ -21,6 +21,9 @@ def printed(hub, end=1500):
     """The Lab printer prints from 1000 (the fake's default status) and finishes at `end`."""
     hub.setup_printers()
     tick(hub)
+    while hub.now + 60 < end:  # the app's ticker sees the print every minute
+        hub.now += 60
+        tick(hub)
     hub.now = end
     hub.set_print(gcode_state="FINISH")
     tick(hub)
@@ -80,3 +83,19 @@ def test_an_idle_printer_takes_no_frames(hub):
     tick(hub)
     assert not os.path.exists(os.path.join(hub.app.data_dir, "frames"))
     assert SERIAL2 not in hub.app.frames.tried
+
+
+def test_a_cloud_end_before_start_plus_print_time_still_finds_the_end_frame(hub):
+    printed(hub, end=2400)
+    FakeBridge.tasks = {SERIAL: [dict(task(1, "cube", 990, seconds=1400), ended_at=1600)]}  # live: the end came 22 min early
+    assert items(hub)[1]["frame_url"].endswith("?v=2400")
+
+
+def test_the_frame_of_a_print_with_the_items_name_wins(hub):
+    printed(hub)  # "cube" from 1000 to 1500
+    hub.now = 1561
+    hub.set_print(gcode_state="RUNNING", subtask_name="vase")  # the next print starts within the slack
+    tick(hub)
+    FakeBridge.tasks = {SERIAL: [task(1, "cube", 990, seconds=500), dict(task(2, "vase", 1540), status="running", ended_at=None)]}
+    by = items(hub)
+    assert by[1]["frame_url"].endswith("?v=1500") and by[2]["frame_url"].endswith("?v=1561")

@@ -635,7 +635,7 @@ class MultiAccountTest(unittest.TestCase):
                                 "cover_url": "https://cdn.example/c.png", "plate": 2, "design_title": "Cube",
                                 "model_id": "US1", "profile_id": 777, "design_id": 5})
         self.assertEqual(a[0]["title"], "Vase-aexamplecom")  # the design title stands in for an empty title
-        self.assertIsNone(a[0]["ended_at"])
+        self.assertEqual((a[0]["status"], a[0]["ended_at"]), ("running", None))  # a running task's end time is not its end
         b = s.json("GET", "/api/tasks?serial=SERIALB01")[1]
         self.assertEqual(b[1]["title"], "cube-bexamplecom")
         used = {q: e for q, e in self.cloud.task_calls}

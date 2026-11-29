@@ -28,7 +28,7 @@ def TASKS(serial, email):
     tag = re.sub(r"\W", "", email)
     return [
         {"id": 103, "title": "", "designTitle": "Vase-" + tag, "deviceId": serial, "deviceName": "Office", "status": 4,
-         "startTime": "2026-11-27T12:00:00Z", "endTime": None, "costTime": 0, "weight": 0, "cover": "", "plateIndex": 1, "mode": "local"},
+         "startTime": "2026-11-27T12:00:00Z", "endTime": "2026-11-27T12:00:18Z", "costTime": 0, "weight": 0, "cover": "", "plateIndex": 1, "mode": "local"},
         {"id": 102, "title": "cube-" + tag, "designTitle": "Cube", "deviceId": serial, "deviceName": "Office", "status": "failed",
          "startTime": "2026-11-27T10:00:00Z", "endTime": "2026-11-27T10:30:00Z", "costTime": 1800, "weight": 4.5,
          "cover": "https://cdn.example/c.png", "plateIndex": 2, "mode": "cloud_file",
