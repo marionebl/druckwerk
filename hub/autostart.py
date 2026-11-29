@@ -26,10 +26,13 @@ BED_NAMES = {"cool_plate": "Cool Plate", "eng_plate": "Engineering Plate", "hot_
              "textured_plate": "Textured PEI Plate", "supertack_plate": "Supertack Plate"}
 PROMPT = (
     "This is a frame from the chamber camera of a 3D printer, taken just before a new print starts. Decide if the "
-    "build plate (the flat sheet on the bed) is empty, so the print can start without hitting anything. Faint marks, "
-    "residue patterns, scratches or the logo printed on the sheet do not count. Anything standing or lying on the "
-    "plate (a print, a part, a tool, a scraper, loose filament, a purge blob) counts as not empty. If you cannot see "
-    "the whole plate well enough to be sure (too dark, blurred, covered, out of frame), answer unsure.")
+    "build plate (the flat sheet on the bed) is free of objects that the nozzle or the new print could hit. Only "
+    "count an object of print size: a finished print or part, a tool, a scraper, a tangle of filament, or a purge "
+    "blob or piece about the size of a fingertip or larger. Ignore dust, specks, small crumbs, thin strings, faint "
+    "marks, residue, scratches, reflections and the logo or grid printed on the sheet: answer empty when that is all "
+    "there is. Answer not_empty when you see an object of print size on the plate. Answer unsure only when a part of "
+    "the plate large enough to hide such an object cannot be seen (too dark, covered, out of frame); a slightly "
+    "blurred or partly hidden edge alone is not a reason.")
 STRUCTURE = {
     "plate": {"description": "empty, not_empty or unsure", "required": True,
               "selector": {"select": {"options": ["empty", "not_empty", "unsure"]}}},
@@ -112,6 +115,10 @@ class AutoStart:
             if check["result"] != "empty":
                 return self.hold(serial, job, "Plate check: %s: %s" % (check["result"].replace("_", " "), check["reason"]), check,
                                  recheck_at=self.app.clock() + RECHECK_EVERY)
+            why = self.unmet(serial, job)  # the check takes up to two minutes; the printer may have changed meanwhile
+            self.set_wait(job_id, why)
+            if why:
+                return
         try:
             q.start(serial, plate_clear=True, job_id=job_id, confirmed=True)
         except Exception as e:  # noqa: BLE001 - a refusal must not repeat every tick

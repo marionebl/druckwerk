@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.48.0 (unreleased)
+
+- Auto-start plate check: only an object of print size (a print, a part, a tool, a scraper, a tangle of filament, a blob about fingertip size or larger) counts. Dust, specks, crumbs, thin strings and residue no longer stop a print, and a blurred edge alone is no reason for "unsure".
+- Auto-start checks the printer conditions again after the plate check. When the printer changed during the check (status too old, busy), the job waits and tries again instead of stopping until a person acts.
+
 ## 3.47.0 (unreleased)
 
 - Bridge: when a printer's status calls keep failing for 2 min (`DW_STATUS_DEAD`), the bridge probes the printer and restarts the printer cloud daemon when the probe gets no answer, as after a camera timeout. On 2026-11-29 every status call timed out twice for over an hour while the daemon ran; the printer showed offline until a manual app restart.
