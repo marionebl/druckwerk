@@ -262,15 +262,16 @@ class Queue:
                 raise QueueError("only waiting jobs can start by themselves")
             job["auto_start"] = on
             if on:
-                job["auto_hold"] = None
+                job["auto_hold"] = job["auto_recheck_at"] = None
             self._save()
             return job
 
-    def hold_auto_start(self, job_id, why, check=None):
-        """Auto-start stopped for this job and waits for a person; check: the plate check that stopped it."""
+    def hold_auto_start(self, job_id, why, check=None, recheck_at=None):
+        """Auto-start stopped for this job; check: the plate check that stopped it. recheck_at: when auto-start looks
+        at the plate again by itself; None waits for a person."""
         with self.lock:
             job = self._find(job_id)
-            job["auto_hold"] = why
+            job["auto_hold"], job["auto_recheck_at"] = why, recheck_at
             if check is not None:
                 job["plate_check"] = check
             self._save()

@@ -78,8 +78,9 @@ class Notifier:
             elif etype == "auto_start_held":
                 # Auto-start runs while nobody watches, so this reaches the admins also when they are away.
                 self.pushed[(serial, job.get("id"))] = self.app.clock()
-                self.push(self.admin_ids(serial), "Auto-start stopped for %s. %s" % (
-                    job.get("name") or job.get("file"), event.get("reason") or ""),
+                again = " It checks the plate again every 5 minutes and starts when it is clear." if event.get("recheck") else ""
+                self.push(self.admin_ids(serial), "Auto-start stopped for %s. %s%s" % (
+                    job.get("name") or job.get("file"), event.get("reason") or "", again),
                     [{"action": "%s%s_%s" % (ACTION_PREFIX, serial, job.get("id")), "title": "Plate clear, start"}], anywhere=True)
             elif etype == "load_requested":
                 r = event.get("request") or {}

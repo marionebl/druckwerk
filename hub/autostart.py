@@ -2,8 +2,8 @@
 
 It waits while a condition is unmet (printer busy, AMS drying, nozzle, filament or build plate mismatch) and says why on
 the job (auto_wait). Before a print it takes a fresh camera frame and asks a vision model (a Home Assistant AI task)
-whether the plate is empty. Any answer but "empty", or an error, stops auto-start for the job (auto_hold) and asks
-the printer's admins.
+whether the plate is empty. Any answer but "empty", or an error, holds the job (auto_hold), asks the printer's admins
+once and checks the plate again every 5 minutes. A failed start holds the job until a person acts.
 """
 import http.client
 import json
@@ -21,6 +21,7 @@ IMAGE_KEEP = 20  # plate check frames kept per printer
 FRAME_TIMEOUT = 120  # minting plus the first keyframe can take a minute
 REREAD_EVERY = 600  # seconds between tray re-reads per printer; a read moves the AMS
 LIGHT_SETTLE = 3  # seconds for the camera's exposure after the chamber light comes on
+RECHECK_EVERY = 300  # seconds between plate checks while the plate is taken or the model is unsure
 BED_NAMES = {"cool_plate": "Cool Plate", "eng_plate": "Engineering Plate", "hot_plate": "High Temp Plate",
              "textured_plate": "Textured PEI Plate", "supertack_plate": "Supertack Plate"}
 PROMPT = (
@@ -80,7 +81,10 @@ class AutoStart:
             if q._busy(serial):
                 return None
             job = q.next_for(serial)
-            return dict(job) if job and job.get("auto_start") and not job.get("auto_hold") else None
+            if not job or not job.get("auto_start"):
+                return None
+            due = job.get("auto_recheck_at") is not None and self.app.clock() >= job["auto_recheck_at"]
+            return dict(job) if not job.get("auto_hold") or due else None
 
     def run(self, serial, job_id):
         try:
@@ -106,7 +110,8 @@ class AutoStart:
         if job.get("kind") != "dry":
             check = self.plate_check(serial)
             if check["result"] != "empty":
-                return self.hold(serial, job, "Plate check: %s: %s" % (check["result"].replace("_", " "), check["reason"]), check)
+                return self.hold(serial, job, "Plate check: %s: %s" % (check["result"].replace("_", " "), check["reason"]), check,
+                                 recheck_at=self.app.clock() + RECHECK_EVERY)
         try:
             q.start(serial, plate_clear=True, job_id=job_id, confirmed=True)
         except Exception as e:  # noqa: BLE001 - a refusal must not repeat every tick
@@ -115,11 +120,12 @@ class AutoStart:
                     return  # a person started or removed it meanwhile
             return self.hold(serial, job, "Start failed: %s" % (str(e) or e.__class__.__name__), check)
         with q.lock:
-            if check:
-                job = next((j for j in q.jobs if j["id"] == job_id), None)
-                if job:
+            job = next((j for j in q.jobs if j["id"] == job_id), None)
+            if job:
+                job.update(auto_hold=None, auto_recheck_at=None)
+                if check:
                     job["plate_check"] = check
-                    q._save()
+                q._save()
         log("%s: started %s (%s)" % (serial, job_id, check["reason"] if check else "drying"))
         self.app.sync()
 
@@ -230,11 +236,12 @@ class AutoStart:
         return next(iter(sorted(e for e in self.app.ha.states() if e.startswith("ai_task."))), None)
 
     # -- escalation --
-    def hold(self, serial, job, why, check=None):
+    def hold(self, serial, job, why, check=None, recheck_at=None):
         log("%s: holding %s: %s" % (serial, job["id"], why))
         try:
-            self.app.queue.hold_auto_start(job["id"], why, check)
+            self.app.queue.hold_auto_start(job["id"], why, check, recheck_at)
         except Exception as e:  # noqa: BLE001 - the job may be gone; the notice still goes out
             log("hold %s: %s" % (job["id"], e))
-        self.app.emit("auto_start_held", serial, job, reason=why)
+        if not job.get("auto_hold"):  # a recheck that finds the plate still taken does not notify again
+            self.app.emit("auto_start_held", serial, job, reason=why, recheck=recheck_at is not None)
         self.app.sync()
