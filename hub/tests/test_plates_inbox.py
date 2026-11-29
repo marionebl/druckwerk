@@ -17,11 +17,16 @@ REPO, TOKEN = "fake-owner/fake-plates", "fake-token-123"
 
 
 class FakeGitHub(BaseHTTPRequestHandler):
-    tree = {}  # "plates/<id>/<name>" -> bytes
+    tree = {}  # "plates/<id>/<name>" -> bytes: the files at the head of main
     sizes = {}  # path -> size to announce instead of the real one
     requests = []  # (method, path, authorization)
     delete_fail = False
     puts = []  # paths written through PUT
+    blobs, trees, commits = {}, {}, {}  # git objects made through the Git Data API: sha -> bytes, files, {"tree", "parents"}
+    repo = REPO
+    head = "c0"  # the commit main points to
+    made = []  # one entry (the paths it changed) per commit, whichever API made it
+    before_ref_update = None  # called once just before the ref update: lets a test move main in between
 
     def reply(self, code, body, raw=False):
         data = body if raw else json.dumps(body).encode()
@@ -35,64 +40,140 @@ class FakeGitHub(BaseHTTPRequestHandler):
         """Changes when a file of the folder is added, removed or changed, as GitHub's tree id does."""
         return hashlib.sha1(b"".join(hashlib.sha1(d).digest() + p.encode() for p, d in sorted(cls.tree.items()) if p.startswith("plates/%s/" % id))).hexdigest()
 
+    @classmethod
+    def commit_now(cls, paths):
+        """The files changed by a commit through the contents API; main moves to a new commit."""
+        sha = "c%d" % (len(cls.commits) + 1)
+        cls.commits[sha] = {"tree": dict(cls.tree), "parents": [cls.head]}
+        cls.head = sha
+        cls.made.append(sorted(paths))
+
     def blob(self, sha):
-        return next((d for d in self.tree.values() if hashlib.sha1(d).hexdigest() == sha), None)
+        return next((d for d in list(self.tree.values()) + list(self.blobs.values()) if hashlib.sha1(d).hexdigest() == sha), None)
+
+    def listing(self, path):
+        """GitHub's directory listing: the entries one level below path, folders as dirs."""
+        kids = {}
+        for p, d in sorted(self.tree.items()):
+            if p.startswith(path + "/"):
+                rest = p[len(path) + 1:]
+                kids.setdefault(rest.split("/")[0], []).append((p, d, "/" in rest))
+        out = []
+        for name, items in kids.items():
+            if items[0][2]:
+                sub = path + "/" + name
+                out.append({"type": "dir", "name": name, "path": sub, "sha": self.tree_sha(name) if path == "plates" else "d" + name})
+            else:
+                p, d, _ = items[0]
+                out.append({"type": "file", "name": name, "path": p, "sha": hashlib.sha1(d).hexdigest(), "size": self.sizes.get(p, len(d))})
+        return out
 
     def do_GET(self):
-        t = FakeGitHub
+        t = type(self)
         t.requests.append(("GET", self.path, self.headers.get("Authorization")))
         if self.headers.get("Authorization") != "Bearer " + TOKEN:
             return self.reply(401, {"message": "Bad credentials"})
-        base = "/repos/%s/" % REPO
-        path = unquote(self.path[len(base):])
+        base = "/repos/%s" % t.repo
+        path = unquote(self.path[len(base):]).lstrip("/")
+        if path == "":
+            return self.reply(200, {"default_branch": "main", "permissions": {"push": True}})
         if path.startswith("git/blobs/"):
             data = self.blob(path.rsplit("/", 1)[1])
             return self.reply(200, data, raw=True) if data is not None else self.reply(404, {})
+        if path in ("git/ref/heads/main", "git/refs/heads/main"):
+            return self.reply(200, {"ref": "refs/heads/main", "object": {"sha": t.head}})
+        if path.startswith("git/commits/"):
+            return self.reply(200, {"sha": path[12:], "tree": {"sha": "t:" + path[12:]}})
         path = path[len("contents/"):]
-        if path == "plates":
-            ids = sorted({p.split("/")[1] for p in t.tree if p.startswith("plates/")})
-            return self.reply(200, [{"type": "dir", "name": i, "path": "plates/" + i, "sha": t.tree_sha(i)} for i in ids]) if ids else self.reply(404, {})
         if path in t.tree:  # one file: an object, as GitHub answers
+            if "raw" in (self.headers.get("Accept") or ""):
+                return self.reply(200, t.tree[path], raw=True)
             return self.reply(200, {"type": "file", "name": path.rsplit("/", 1)[1], "path": path, "sha": hashlib.sha1(t.tree[path]).hexdigest()})
-        files = [(p, d) for p, d in sorted(t.tree.items()) if p.startswith(path + "/")]
-        if not files:
-            return self.reply(404, {})
-        return self.reply(200, [{"type": "file", "name": p.rsplit("/", 1)[1], "path": p, "sha": hashlib.sha1(d).hexdigest(),
-                                 "size": t.sizes.get(p, len(d))} for p, d in files])
+        out = self.listing(path)
+        return self.reply(200, out) if out else self.reply(404, {})
+
+    def do_POST(self):
+        t = type(self)
+        t.requests.append(("POST", self.path, self.headers.get("Authorization")))
+        if self.headers.get("Authorization") != "Bearer " + TOKEN:
+            return self.reply(401, {"message": "Bad credentials"})
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        path = self.path[len("/repos/%s/" % t.repo):]
+        if path == "git/blobs":
+            data = base64.b64decode(body["content"])
+            t.blobs[hashlib.sha1(data).hexdigest()] = data
+            return self.reply(201, {"sha": hashlib.sha1(data).hexdigest()})
+        if path == "git/trees":
+            base = body["base_tree"]
+            files = dict(t.trees.get(base) or (t.commits[base[2:]]["tree"] if base[2:] in t.commits else t.tree))
+            for e in body["tree"]:
+                files[e["path"]] = next(d for k, d in t.blobs.items() if k == e["sha"])
+            sha = "tree%d" % (len(t.trees) + 1)
+            t.trees[sha] = files
+            return self.reply(201, {"sha": sha})
+        if path == "git/commits":
+            sha = "c%d" % (len(t.commits) + 1)
+            t.commits[sha] = {"tree": t.trees[body["tree"]], "parents": body["parents"]}
+            return self.reply(201, {"sha": sha})
+        self.reply(404, {})
+
+    def do_PATCH(self):
+        t = type(self)
+        t.requests.append(("PATCH", self.path, self.headers.get("Authorization")))
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if t.before_ref_update:
+            hook, t.before_ref_update = t.before_ref_update, None
+            hook()
+        commit = t.commits[body["sha"]]
+        if t.head not in commit["parents"]:
+            return self.reply(422, {"message": "Update is not a fast forward"})
+        changed = {p for p in set(commit["tree"]) | set(t.tree) if commit["tree"].get(p) != t.tree.get(p)}
+        t.tree = dict(commit["tree"])
+        t.head = body["sha"]
+        t.made.append(sorted(changed))
+        self.reply(200, {"object": {"sha": body["sha"]}})
 
     def do_DELETE(self):
-        t = FakeGitHub
+        t = type(self)
         t.requests.append(("DELETE", self.path, self.headers.get("Authorization")))
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-        path = unquote(self.path[len("/repos/%s/contents/" % REPO):])
+        path = unquote(self.path[len("/repos/%s/contents/" % t.repo):])
         if t.delete_fail:
             return self.reply(500, {"message": "boom"})
         if path not in t.tree or not body.get("sha") or not body.get("message"):
             return self.reply(422, {})
         del t.tree[path]
+        t.commit_now([path])
         self.reply(200, {"commit": {}})
 
     def do_PUT(self):
-        t = FakeGitHub
+        t = type(self)
         t.requests.append(("PUT", self.path, self.headers.get("Authorization")))
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-        path = unquote(self.path[len("/repos/%s/contents/" % REPO):])
+        path = unquote(self.path[len("/repos/%s/contents/" % t.repo):])
         old = t.tree.get(path)
         if not body.get("message") or (old is not None and body.get("sha") != hashlib.sha1(old).hexdigest()):
             return self.reply(409, {"message": "sha does not match"})
         t.tree[path] = base64.b64decode(body["content"])
         t.puts.append(path)
+        t.commit_now([path])
         self.reply(200, {"content": {"sha": hashlib.sha1(t.tree[path]).hexdigest()}})
 
     def log_message(self, *a):
         pass
 
 
+def reset_fake(cls=FakeGitHub):
+    cls.tree, cls.sizes, cls.requests, cls.delete_fail, cls.puts = {}, {}, [], False, []
+    cls.blobs, cls.trees, cls.commits, cls.head, cls.made = {}, {}, {}, "c0", []
+    cls.before_ref_update = None
+
+
 @pytest.fixture
 def gh(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setenv("no_proxy", "127.0.0.1")
-    FakeGitHub.tree, FakeGitHub.sizes, FakeGitHub.requests, FakeGitHub.delete_fail, FakeGitHub.puts = {}, {}, [], False, []
+    reset_fake()
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitHub)
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     yield "http://127.0.0.1:%d" % server.server_address[1]

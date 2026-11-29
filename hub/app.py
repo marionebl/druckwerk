@@ -40,6 +40,7 @@ from queue_access import Access, Caller, Forbidden, Grants, Unauthorized, caller
 from queue_engine import START_STATUS_AGE, WAITING, NotFound, Queue, QueueError
 from queue_peers import Peers
 from queue_registry import Registry, check_nozzles, write_json
+from remotes import Remotes, RemoteError
 from integration import JPEG_PRODUCTS, Integration
 from notify import Notifier
 from sender import Sender
@@ -203,6 +204,8 @@ class App:
         self.nozzle_requests = nozzles.NozzleRequests(data_dir)
         self.grants = Grants(self.registry, data_dir, self._grant_state, clock)
         self.peers = Peers(data_dir, clock)
+        self.remotes = Remotes(data_dir, clock, lambda serial: bool(self.registry.get(serial)), log=log)
+        slicer.extra_printers = self.remote_slicer_printers
         self.access = Access(self.registry, self.grants, self.get_user)
         self.queue = Queue(self.registry, data_dir, self.state, self._call_service, self.get_trays, clock=clock,
                            job_allowed=self.access.job_allowed, dry=Drying(self), send_print=self.send_print,
@@ -1349,6 +1352,8 @@ class App:
         target = b.get("target")
         if not target:
             raise ValueError("target is required: a serial or any")
+        if self.remotes.find(target):
+            return self.send_remote(c, job["result"], target, b.get("name") or job["filename"].rsplit(".", 1)[0])
         model = b.get("model") or job["printer"]["model"]
         use = filament.slice_usage(job["result"])
         name = self.s.print_name(job)
@@ -1454,6 +1459,8 @@ class App:
         shown = shown or os.path.basename(real)
         use = filament.slice_usage(real)
         base = shown[:-len(".gcode.3mf")].replace("..", "_")
+        if self.remotes.find(b.get("target")):
+            return self.send_remote(api.c, real, b["target"], b.get("name") or base)
         name = base + "_" + secrets.token_hex(3) + ".gcode.3mf"
         fils = b.get("filaments") or [{"type": x["type"], "colour": x["colour"]} for x in use["filaments"]]
         added = api.add(name, shown, b.get("target", "any"), b.get("model", ""), fils, b.get("options"),
@@ -1474,6 +1481,24 @@ class App:
             self.drop_new_job(added, made)
             raise
         return added
+
+    def remote_slicer_printers(self):
+        """Shared printers as the slicer lists printers: model and bed for the machine profile, no AMS (spools come from the library)."""
+        out = []
+        for rp in self.remotes.printers():
+            cfg = self.s.PRINTERS.get(rp["state"].get("model"))
+            if cfg:
+                out.append({"serial": rp["serial"], "name": rp["state"].get("name") or rp["serial"], "model": rp["state"]["model"],
+                            "bed": cfg["bed"], "qualities": list(cfg["quality"]), "trays": [], "online": rp["state"].get("online") is True})
+        return out
+
+    def send_remote(self, c, path, serial, name):
+        """A shared printer has no local job. The remote acts as one identity for this install, so only an admin may send."""
+        self.need(c, "ha_admin")
+        try:
+            return self.remotes.send(path, serial, name)
+        except RemoteError as e:
+            raise HttpError(502, str(e))
 
     def queue_routes_add(self, api, b):
         if b.get("kind") == "dry":
@@ -1831,6 +1856,29 @@ class App:
             self.grants.remove(g["id"])
         return {"removed": m.group(1)}
 
+    def get_remotes(self, h, m, q, c):
+        return self.remotes.views()
+
+    def post_remotes(self, h, m, q, c):
+        b = h.json()
+        return self.remotes.add(b.get("code"), b.get("token"))
+
+    def delete_remote(self, h, m, q, c):
+        if not self.remotes.remove(unquote(m.group(1))):
+            raise NotFound("no such remote")
+        return {"removed": unquote(m.group(1))}
+
+    def get_remote_printers(self, h, m, q, c):
+        return self.remotes.printers()
+
+    def post_remote_request(self, h, m, q, c):
+        """Cancel or move a job of this install on a shared printer; the host applies it under its own rules."""
+        action = m.group(3)
+        try:
+            return self.remotes.request(m.group(1), action, m.group(2), (h.json() or {}).get("position") if action == "move" else None)
+        except RemoteError as e:
+            raise HttpError(502, str(e))
+
     def host_label(self):
         """How the other install names this one: the Home Assistant location name."""
         try:
@@ -2081,6 +2129,11 @@ class App:
             ("GET", r"/api/peers", w(self.get_peers, "ha_admin")),
             ("POST", r"/api/peers", w(self.post_peers, "ha_admin")),
             ("DELETE", r"/api/peers/([a-z0-9-]{1,32})", w(self.delete_peer, "ha_admin")),
+            ("GET", r"/api/remotes", w(self.get_remotes, "ha_admin")),
+            ("POST", r"/api/remotes", w(self.post_remotes, "ha_admin")),
+            ("DELETE", r"/api/remotes/([A-Za-z0-9_.%-]{1,120})", w(self.delete_remote, "ha_admin")),
+            ("GET", r"/api/remote-printers", w(self.get_remote_printers, "ha_admin")),
+            ("POST", r"/api/remote-printers/([A-Za-z0-9_-]{1,40})/jobs/" + JOB_ID + r"/(cancel|move)", w(self.post_remote_request, "ha_admin")),
             # The bridge's own page and API (account login), for HA admins only.
             ("GET", r"/api/bridge/(.*)", self.bridge_route),
             ("POST", r"/api/bridge/(.*)", self.bridge_route),

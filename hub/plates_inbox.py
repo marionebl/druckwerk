@@ -298,13 +298,16 @@ class PlatesInbox:
             shutil.rmtree(work, ignore_errors=True)
 
     def _target(self, path, meta):
-        """(target, model): job.json printer serial, else job.json model, else the model in the G-code header."""
+        """(target, model): job.json printer serial (a local or a shared printer), else job.json model, else the model in the G-code header."""
         registry = self.app.registry
         if meta.get("printer"):
-            p = registry.get(str(meta["printer"]))
-            if not p:
-                raise Rejected("unknown printer in job.json")
-            return str(meta["printer"]), p["model"]
+            serial = str(meta["printer"])
+            p = registry.get(serial)
+            if p:
+                return serial, p["model"]
+            if self.app.remotes.find(serial):  # a shared printer: queue_sliced forwards the plate to its host
+                return serial, self.app.remotes.model(serial)
+            raise Rejected("unknown printer in job.json")
         want = str(meta.get("model") or file_model(path) or "")
         for p in registry.all():
             if want and same_model(p["model"], want):

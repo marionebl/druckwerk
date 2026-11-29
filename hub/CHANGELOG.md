@@ -5,6 +5,8 @@
 - Shared queue, host side (`hub/SHARED_QUEUE.md`): the Access view has a Peers section (add a peer and copy its pairing code once, list, remove), and a peer can be chosen in the grant form. A peer acts as `peer:<id>`, is never an admin, and works under its grants.
 - Plates inbox with peers: only plates signed by a peer are taken (HMAC-SHA256 over the file's SHA-256), owned by that peer. Signed cancel and move requests in `printers/<serial>/requests/` follow the queue's own rules. The app writes `printers/<serial>/state.json` for each printer a peer has a grant on.
 - New routes `GET/POST /api/peers` and `DELETE /api/peers/{peer}` (HA admins). Without peers nothing changes.
+- Shared queue, peer side: the Access view has a Shared printers section (paste a pairing code and a GitHub token, list, remove). The app reads the host's `state.json` every 60 s; the Printers page shows each shared printer as a card marked as shared (status, progress, "updated ... ago", the queue with your own jobs and Cancel and Up/Down, plates sent and waiting for the host, recent results, refused requests), and New print lists them under Shared printers.
+- Sending to a shared printer (New print, History, `POST api/queue`, or a plates inbox plate whose `job.json` names its serial) pushes a signed plate and its `job.json` to the host's repo in one commit. HA admins only. New routes `GET/POST /api/remotes`, `DELETE /api/remotes/{repo}`, `GET /api/remote-printers`, `POST /api/remote-printers/{serial}/jobs/{id}/cancel` and `.../move`. The slicer lists shared printers, so the machine profile follows their model.
 
 ## 3.42.0 (unreleased)
 

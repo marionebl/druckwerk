@@ -7,6 +7,7 @@ import { stepsView, watchStart } from './progress.js';
 import { gcodePreview } from './preview.js';
 import { entry } from './history.js';
 import { jobRow, startLines } from './jobrow.js';
+import { remoteCard, tickAgo } from './remote.js';
 
 export async function mount(ctx, root, [serial]) {
   if (!ctx.me.setup_done && !ctx.isAdmin()) {
@@ -231,17 +232,21 @@ async function grid(ctx, root) {
   root.append(h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'Printers'), h('div', { class: 'sub' }, 'Live status of your printers')),
     btn([icon('plus', 18), 'New print'], () => ctx.go('#/new'), 'primary')), list);
   let last = '';
-  ctx.every(5000, async () => {
+  const refresh = () => { last = ''; poll(); };
+  // Shared printers are for HA admins: the install acts as one identity on the host. A failed read leaves the list out.
+  const shared = () => (ctx.isAdmin() ? api.remotePrinters().catch(() => []) : []);
+  const poll = async () => {
     try {
-      const ps = await api.printers();
-      const sig = JSON.stringify(ps);
-      if (sig === last) return;
+      const [ps, rps] = await Promise.all([api.printers(), shared()]);
+      const sig = JSON.stringify([ps, rps]);
+      if (sig === last) return tickAgo(list);
       last = sig;
-      clear(list, ps.length ? ps.map(card) : ctx.isAdmin()
+      clear(list, ps.length || rps.length ? [...ps.map(card), ...rps.map((rp) => remoteCard(rp, { refresh }))] : ctx.isAdmin()
         ? h('div', { class: 'empty' }, 'No printers yet. They appear here automatically when a logged-in cloud account has a printer. ', h('a', { href: '#/setup' }, 'Open setup'), '.')
         : empty('No printers yet. An admin can grant you access, or add printers in the setup wizard.'));
     } catch (e) { if (!last) clear(list, empty(e.message)); }
-  });
+  };
+  ctx.every(5000, poll);
 }
 
 const RECENT = 5;  // prints in the history excerpt

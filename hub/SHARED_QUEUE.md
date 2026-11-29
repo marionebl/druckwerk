@@ -68,3 +68,13 @@ The host writes one file for each printer that has a grant for a peer.
 - `queue`: all waiting and active jobs on the printer. `peer` is the peer id of the job owner, or null.
 - `done`: the last 10 finished peer jobs. `requests` and `rejected`: the last 20 of each.
 - `progress` is rounded to 5 %. The host writes the file when the content changes, at most once a minute, and every 15 minutes without a change.
+
+## Peer side notes
+
+These do not change the protocol.
+
+- The peer keeps `remotes.json` (`repo`, `token`, `host`, `peer`, `secret`, `added_at`) and `remote_sent.json` (plates and requests the host has not answered yet) in its data folder.
+- It reads `printers/` and each `printers/<serial>/state.json` every 60 s and keeps the last good read while GitHub is unreachable.
+- A plate is sent with the Git Data API: blobs, a tree on the current head, one commit, then the ref update. When the ref moved, the tree is built again on the new head (up to 5 tries). The file name is the job name made safe for the host's name rule.
+- A sent plate counts as seen when `rejected` has its folder, or `queue` or `done` has a job of this peer with the same name that was not listed at send time (`queue` has no folder). A request counts as answered when `requests` has its id. Both are dropped after 24 h.
+- A printer with a local serial is never a shared one.

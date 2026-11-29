@@ -471,6 +471,27 @@ def start_dry(serial, d):
     u.update(until=NOW() + d["hours"] * 3600, filament=d.get("filament", ""), temp=d["temp"])
 
 
+PEERS = [{"peer": "tillmann", "name": "Tillmann", "created_at": int(time.time()) - 5 * 86400}]
+# Shared printers (peer side): one remote with one printer, as the hub would read its state.json
+RSERIAL = "FAKE-H2S-HOST1"
+REMOTE = {"repos": [{"repo": "tillmann/druckwerk-plates", "host": "Tillmann's workshop", "peer": "mario", "added_at": int(time.time()) - 86400}],
+          "sent": [], "asked": [], "late": False}
+
+
+def remote_state():
+    t = int(time.time())
+    q = [{"id": "aaaaaaaaaaaa", "name": "Gridfinity base", "state": "printing", "owner_name": "Tillmann", "peer": None, "position": None, "expected_start": None, "error": None, "grams": 40, "print_seconds": 5000},
+         {"id": "bbbbbbbbbbbb", "name": "Bracket v2", "state": "queued", "owner_name": "Mario (peer)", "peer": "mario", "position": 0, "expected_start": t + 3600, "error": None, "grams": 12, "print_seconds": 1800},
+         {"id": "cccccccccccc", "name": "Cable clip", "state": "queued", "owner_name": "Tillmann", "peer": None, "position": 1, "expected_start": t + 5400, "error": None, "grams": 3, "print_seconds": 600},
+         {"id": "dddddddddddd", "name": "Phone stand", "state": "pending_approval", "owner_name": "Mario (peer)", "peer": "mario", "position": 2, "expected_start": None, "error": None, "grams": 30, "print_seconds": 4000}]
+    return {"v": 1, "host": "Tillmann's workshop", "serial": RSERIAL, "name": "Tillmann's H2S", "model": "H2S", "nozzle": "0.4", "plate_type": "", "updated_at": t - (3000 if REMOTE["late"] else 40),
+            "online": True, "status": "running", "progress": 40, "remaining_min": 75, "queue": q,
+            "done": [{"id": "eeeeeeeeeeee", "name": "Hook", "state": "done", "peer": "mario", "finished_at": t - 7200, "error": None},
+                     {"id": "ffffffffffff", "name": "Knob", "state": "failed", "peer": "mario", "finished_at": t - 90000, "error": "spaghetti detected"}],
+            "requests": [{"id": "111111111111", "peer": "mario", "ok": False, "error": "rule: you can only change your own jobs", "at": t - 3600}],
+            "rejected": [{"folder": "222222222222", "file": "Big.gcode.3mf", "peer": "mario", "error": "invalid signature", "at": t - 1800}]}
+
+
 class Err(Exception):
     def __init__(self, code, msg):
         self.code, self.msg = code, msg
@@ -784,7 +805,8 @@ class H(BaseHTTPRequestHandler):
             return ok(job_action(ident, r.group(1), r.group(2), J()))
         # slicing
         if path == "api/engine/filament":  # the first PLA of the printer's presets stands in for the real tray matching
-            printer = PRINTERS.get((q.get("serial") or [""])[0])
+            serial = (q.get("serial") or [""])[0]
+            printer = PRINTERS.get(serial) or ({"model": "H2S"} if serial == RSERIAL else None)
             if not printer or not ENGINE:
                 raise Err(404, "no engine")
             with open(os.path.join(ENGINE, "presets", printer["model"] + ".json")) as fh:
@@ -831,6 +853,11 @@ class H(BaseHTTPRequestHandler):
                 b = J()
                 if make_job_state(sl).get("state") != "done":
                     raise Err(409, "slice first")
+                if b.get("target") == RSERIAL:
+                    need_admin()
+                    sent = {"folder": secrets.token_hex(6), "name": b.get("name") or sl["filename"], "sent_at": int(time.time())}
+                    REMOTE["sent"].append(sent)
+                    return ok({"remote": True, "folder": sent["folder"], "printer": RSERIAL, "host": REMOTE["repos"][0]["host"], "name": sent["name"]})
                 if not (admin or visible(ident)):
                     raise Err(403, "rule: adding a job needs an active grant on the target printer")
                 if b.get("target") not in ("any", *PRINTERS) or (b["target"] == "any" and not b.get("model")):
@@ -957,6 +984,47 @@ class H(BaseHTTPRequestHandler):
             FEEDBACK.append(b)
             return ok({"ok": True})
         # admin-only
+        if path.startswith("api/remote") or path.startswith("api/peers"):
+            need_admin()
+        if path == "api/peers" and m == "GET":
+            return ok(PEERS)
+        if path == "api/peers" and m == "POST":
+            name = str(J().get("name") or "").strip()
+            if not name:
+                raise Err(400, "name must be 1 to 40 characters with a letter or digit in it")
+            PEERS.append({"peer": re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-"), "name": name, "created_at": int(time.time())})
+            return ok({**PEERS[-1], "code": "dwpeer1." + secrets.token_urlsafe(60)})
+        r = re.fullmatch(r"api/peers/([a-z0-9-]+)", path)
+        if r and m == "DELETE":
+            PEERS[:] = [x for x in PEERS if x["peer"] != r.group(1)]
+            return ok({})
+        if path == "api/remotes" and m == "GET":
+            return ok([{**r, "last_poll": int(time.time()) - 20, "last_error": None, "printers": 1} for r in REMOTE["repos"]])
+        if path == "api/remotes" and m == "POST":
+            b = J()
+            if not str(b.get("code", "")).startswith("dwpeer1.") or not b.get("token"):
+                raise Err(400, "not a valid Druckwerk pairing code")
+            REMOTE["repos"].append({"repo": "friend/plates-" + secrets.token_hex(2), "host": "Friend", "peer": "mario", "added_at": int(time.time())})
+            return ok(REMOTE["repos"][-1])
+        r = re.fullmatch(r"api/remotes/([\w.%-]+)", path)
+        if r and m == "DELETE":
+            REMOTE["repos"][:] = [x for x in REMOTE["repos"] if x["repo"].replace("/", "%2F") != r.group(1)]
+            return ok({})
+        if path == "api/remote-printers" and m == "GET":
+            if not REMOTE["repos"]:
+                return ok([])
+            host = REMOTE["repos"][0]
+            t = int(time.time())
+            return ok([{"host": host["host"], "repo": host["repo"], "peer": "mario", "serial": RSERIAL, "state": remote_state(), "read_at": t - (400 if REMOTE["late"] else 20),
+                        "error": "GitHub not reachable: timed out" if REMOTE["late"] else None, "sent": REMOTE["sent"], "requests": REMOTE["asked"]}])
+        r = re.fullmatch(r"api/remote-printers/([^/]+)/jobs/([0-9a-f]{12})/(cancel|move)", path)
+        if r and m == "POST":
+            rid = secrets.token_hex(6)
+            REMOTE["asked"].append({"id": rid, "action": r.group(3), "job_id": r.group(2), "position": (J() or {}).get("position"), "created_at": int(time.time())})
+            return ok({"id": rid})
+        if path == "api/_mock/remote-late":  # ?on=1: the host repo cannot be read and its app is quiet
+            REMOTE["late"] = (q.get("on") or ["1"])[0] == "1"
+            return ok({})
         if path.startswith("api/grants") or path.startswith("api/ha/") or path.startswith("api/setup") or path == "api/integration":
             need_admin()
         if path == "api/grants" and m == "GET":
