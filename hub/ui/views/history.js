@@ -47,7 +47,7 @@ export function entry(t, { showUser = false, excerpt = false } = {}) {
   const sp = !excerpt && span(t, new Date());
   return h('li', { class: 'tl-item ' + (cls || 'plain') },
     h('a', { class: 'tl-card', href: '#/history/' + encodeURIComponent(t.id) },
-      thumb(t.job?.plate_png || t.cover_url),
+      thumb([t.job?.plate_png, t.cover_url, t.frame_url]),
       h('div', { class: 'main' }, h('div', { class: 'row between' }, h('b', { class: 'ttl', title: titleOf(t) }, titleOf(t)), t.source === 'job' ? pill(...SOURCE.job) : pill(label, cls)),
         h('div', { class: 'meta' }, meta))),
     sp && h('div', { class: 'tl-span', title: label }, h('i', {
@@ -158,14 +158,16 @@ async function detailView(ctx, root, id) {
   clear(box, D.page({
     title: titleOf(t), sub: job?.name && t.title && job.name !== t.title ? 'Cloud title: ' + t.title : null,
     pills: [pill(label, cls), SOURCE[t.source] && pill(...SOURCE[t.source])],
-    image: D.plateImage(job?.plate_png, t.cover_url),
+    image: D.plateImage(job?.plate_png, t.cover_url, t.frame_url),
     facts: D.facts([
       ['Printer', t.printer_name], ['Started by', startedBy(t)], ['Started', t.started_at ? dateTime(t.started_at) : null],
       ['Finished', t.ended_at ? dateTime(t.ended_at) : null], ['Print time', secs ? durSec(secs) : null],
       ['Filament', t.grams ? Math.round(t.grams) + ' g' : null], ['Cost', t.cost != null ? money(t.cost) : null],
       ['File', job?.source || job?.file],
       ['Error', (t.error || job?.error) && h('span', { style: 'color:var(--err)' }, t.error || job.error)]]),
-    blocks: [...D.settingsCards(job), settings, D.card('Spools used', used), pv.box],
+    // With a model image on top, the camera's last frame gets its own card; without one it is the top image.
+    blocks: [(job?.plate_png || t.cover_url) && t.frame_url ? D.card('Last camera frame', thumb(t.frame_url, 'frame-img')) : null,
+      ...D.settingsCards(job), settings, D.card('Spools used', used), pv.box],
     actions: [
       same, get,
       source && btn('Reslice', () => D.reslice(ctx, job, source)),

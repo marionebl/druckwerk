@@ -234,6 +234,8 @@ def history_out(ident, q):
                     "grams": grams or None, "cover_url": f"api/history/{id_}/cover" if id_ % 2 else "", "plate": 1, "design_title": "",
                     "printer_name": PRINTERS[serial]["name"], "job_id": None, "user_id": user, "user_name": USERS.get(user),
                     "cost": cost, "source": "druckwerk" if user else "cloud", "job": jb and job_view(jb), "when": int(started)})
+        if id_ % 3:  # the camera's last frame: also on items without a cover, where it becomes the thumbnail
+            out[-1]["frame_url"] = f"api/history/{id_}/frame?v={int(started)}"
         if not user:
             out[-1]["printer_owner"] = USERS.get(OWNERS.get(serial))
         if jb:
@@ -1002,6 +1004,9 @@ class H(BaseHTTPRequestHandler):
             MOCK_QUEUED.append({"options": jb["options"], "name": jb["name"], "target": jb["target"], "history": str(item["id"])})
             JOBS.append(jb)
             return ok(jb)
+        r = re.fullmatch(r"api/history/(\d+)/frame", path)
+        if r:
+            return svg(camera_svg(PRINTERS[H2S]))
         r = re.fullmatch(r"api/history/(\d+)/cover", path)  # the hub fetches the cloud's image and serves it itself
         if r:
             if int(r.group(1)) in BROKEN_COVERS:
