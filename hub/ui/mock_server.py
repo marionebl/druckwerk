@@ -118,7 +118,11 @@ JOBS = [
     job("a00000000007", "vase_wide_walls.gcode.3mf", H2S, "u-alex", "queued", grams=30.0, cost=0.66, nozzle="0.6"),  # the printer has 0.4
 ]
 JOBS[1]["name"] = "Cable clips for the desk"
-JOBS[2]["auto_start"] = True
+# Expected starts: now, later today, tomorrow, unknown (a job for any printer).
+for _i, _off in ((1, 0), (2, 2 * 3600), (6, 26 * 3600), (5, 3 * 3600)):
+    JOBS[_i]["expected_start"] = NOW() + _off
+JOBS[3]["expected_start"] = None
+JOBS[1]["auto_start"] = JOBS[2]["auto_start"] = True
 JOBS[5]["auto_hold"] = "Plate check: not empty: a part is on the plate"
 
 
@@ -167,7 +171,7 @@ def dry_job(id_, target, owner, ams_id, temp, hours, filament, state="queued", *
     return j
 
 
-JOBS.append(dry_job("a00000000007", H2S, "u-alex", 0, 55, 8, "PLA"))
+JOBS.append(dry_job("a00000000008", H2S, "u-alex", 0, 55, 8, "PLA", expected_start=NOW() + 5 * 3600))
 
 HISTORY = [
     job("b00000000001", "benchy_test.gcode.3mf", H2S, "u-lena", "done", printer=H2S, grams=14.0, cost=0.35, age=30, finished_at=NOW() - 3600 * 28),

@@ -1,0 +1,200 @@
+// One queue job as a row, shared by the queue list, the job page and the printer page, so every place shows the same facts.
+import { api } from '../api.js';
+import { h, icon, btn, pill, modal, field, attempt, dateTime, clock, toDate, money, thumb } from '../util.js';
+import { stepsView, watchStart } from './progress.js';
+
+export const WAITING = ['queued', 'pending_approval'];
+export const STATE = { pending_approval: ['Needs approval', 'warn'], queued: ['Queued', ''], sending: ['Sending', 'ok'], starting: ['Starting', 'ok'], printing: ['Printing', 'ok'], drying: ['Drying', 'ok'], done: ['Done', 'ok'], failed: ['Failed', 'err'], cancelled: ['Cancelled', ''] };
+// Open requests for a nozzle or spool change block a job; the hub sends them with the job.
+const waitText = (j) => (j.requests?.length ? 'Waiting for ' + j.requests.map((r) => r.wait).join(' and ') : '');
+const askedBy = (j) => (j.requests || []).map((r) => r.user_name + (r.note ? ': ' + r.note : '')).join('; ');
+const AUTO_HINT = 'Start by itself when the printer is free; a print starts only after a camera check finds the plate empty.';
+const unitName = (d) => (d.ams_id < 128 ? 'AMS ' + (d.ams_id + 1) : 'AMS HT');
+
+// Local time, with the weekday (or the date, past a week) when it is not today.
+function when(sec, now) {
+  const d = toDate(sec);
+  if (d.toDateString() === new Date(now).toDateString()) return clock(sec);
+  if (d.getTime() - now < 6 * 864e5) return d.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  return dateTime(sec);
+}
+// The unknown start keeps its line, so rows do not change height when the hub learns the time.
+export function expectedText(j, now = Date.now()) {
+  if (j.state !== 'queued') return '';
+  if (j.expected_start == null) return 'Start time unknown';
+  const soon = j.expected_start * 1000 <= now + 60000, auto = j.auto_start && !j.auto_hold;
+  if (auto) return soon ? (j.auto_wait ? `Starts when ${j.auto_wait}` : 'Starts now') : `Starts about ${when(j.expected_start, now)}`;
+  return soon ? 'Ready now (start by hand)' : `Ready about ${when(j.expected_start, now)} (start by hand)`;
+}
+
+// What a job needs from the rest of the page, read from the printer list (api.printers()).
+function env(ctx, printers) {
+  const names = {}, models = {}, installed = {}, starts = {};
+  for (const p of printers || []) {
+    names[p.serial] = p.name; models[p.serial] = p.model; installed[p.serial] = p.nozzle?.diameter;
+    if (p.start && p.start_job) starts[p.start_job] = p.start;
+  }
+  const label = (target) => (target === 'any' ? 'Any compatible printer' : names[target] || target);
+  const isAdminFor = (j) => ctx.me.is_admin || (j.target === 'any' ? ctx.managesAny() : ctx.canManage(j.target));
+  const isOwn = (j) => j.owner_user_id === ctx.me.user_id;
+  // Why a waiting job cannot start: its nozzle is not the one in the printer. An unknown installed nozzle never blocks.
+  function nozzleWhy(j) {
+    if (!j.nozzle || j.kind === 'dry') return '';
+    const serials = j.target === 'any' ? Object.keys(models).filter((s) => models[s] === j.model) : [j.target];
+    const have = serials.map((s) => installed[s]);
+    if (!have.length || have.some((d) => !d || Number(d) === Number(j.nozzle))) return '';
+    return `This job needs a ${j.nozzle} mm nozzle; the printer has ${have[0]} mm.`;
+  }
+  return { names, models, starts, label, isAdminFor, isOwn, nozzleWhy };
+}
+
+// A failed call puts the box back, because the unchanged list is not redrawn.
+export function autoToggle(j, refresh) {
+  const box = h('input', { type: 'checkbox', checked: !!j.auto_start, 'data-auto-start': '' });
+  box.addEventListener('change', async () => {
+    const on = box.checked;
+    if (await attempt(() => api.jobAction(j.id, 'auto-start', { on }), on ? 'Auto-start on' : 'Auto-start off')) refresh(); else box.checked = !on;
+  });
+  return h('label', { class: 'check-inline', title: AUTO_HINT }, box, 'Auto-start');
+}
+
+// The lines under the title that say when and whether a waiting job starts. o: { ctx, printers, refresh }
+export function startLines(j, o) {
+  const e = env(o.ctx, o.printers), waiting = j.state === 'queued';
+  const ex = expectedText(j);
+  const waitsInLine = j.auto_start && !j.auto_hold && j.expected_start != null && j.expected_start * 1000 <= Date.now() + 60000;
+  return {
+    lines: [
+      ex && h('small', { class: 'expected', 'data-expected': '' }, ex),
+      waiting && j.auto_hold && h('small', { class: 'auto-hold', 'data-auto-hold': '' }, `Auto-start stopped: ${j.auto_hold}`),
+      waiting && j.auto_start && !j.auto_hold && j.auto_wait && !waitsInLine && h('small', { class: 'auto-wait', 'data-auto-wait': '' }, `Auto-start waits: ${j.auto_wait}`),
+    ],
+    // Admins switch it; everyone else sees whether it is on.
+    toggle: waiting && e.isAdminFor(j) ? autoToggle(j, o.refresh) : null,
+    tag: waiting && !e.isAdminFor(j) && j.auto_start ? h('span', { class: 'auto-tag', title: AUTO_HINT, 'data-auto-tag': '' }, 'Auto-start') : null,
+  };
+}
+
+export function startDialog(ctx, j, o) {
+  const e = env(ctx, o.printers);
+  if (j.kind === 'dry') {
+    const d = j.dry;
+    return modal('Start drying?', (close) => h('div', { class: 'body' },
+      h('p', { style: 'margin:0' }, `${e.label(j.target)}, ${unitName(d)}: ${d.filament || 'any filament'} at ${d.temp}°C for ${d.hours} h.`),
+      h('p', { class: 'muted', style: 'margin:0' }, 'The AMS heats up. Prints on this printer wait until the drying ends or you stop it.'),
+      h('div', { class: 'row', style: 'gap:8px' },
+        btn('Start drying', async () => { if (await attempt(() => api.startJob(j.target, j.id), 'Drying started')) { close(true); o.refresh(); } }, 'primary'),
+        btn('Cancel', () => close(false)))));
+  }
+  const candidates = Object.entries(e.names).filter(([s]) => ctx.canManage(s) && (j.target === 'any' ? e.models[s] === j.model : s === j.target));
+  return modal('Start this job now', (close) => {
+    const sure = h('input', { type: 'checkbox' });
+    const sel = h('select', null, candidates.map(([s, n]) => h('option', { value: s }, n)));
+    const steps = h('div');  // the steps of the start while the request runs
+    const go = btn('Start print', async () => {
+      go.disabled = true;
+      const stop = watchStart(sel.value, steps);
+      const done = await attempt(() => api.startJob(sel.value, j.id), 'Starting');
+      stop();
+      if (done) { close(true); o.refresh(); } else go.disabled = !sure.checked;
+    }, 'primary', { disabled: true });
+    sure.addEventListener('change', () => (go.disabled = !sure.checked));
+    return h('div', { class: 'body' }, h('p', { class: 'muted', style: 'margin:0' }, j.name || j.source),
+      j.target === 'any' && field('Printer', sel),
+      j.target !== 'any' && h('p', { style: 'margin:0' }, 'Printer: ', h('b', null, e.label(j.target)), h('span', { hidden: true }, sel)),
+      h('label', { class: 'check' }, sure, h('span', null, h('b', null, 'Plate is clear'), h('br'), h('small', null, 'The last print is removed and the right filament is loaded.'))), go, steps);
+  });
+}
+
+function moveDialog(ctx, j, o) {
+  const e = env(ctx, o.printers);
+  return modal('Move job', (close) => {
+    const opts = [['any:' + j.model, 'Any compatible ' + (j.model || 'printer')], ...Object.entries(e.names)];
+    const sel = h('select', null, opts.map(([v, n]) => h('option', { value: v, selected: v === j.target }, n)));
+    return h('div', { class: 'body' }, field('Target printer', sel),
+      btn('Move', async () => {
+        const v = sel.value, any = v.startsWith('any:');
+        if (await attempt(() => api.jobAction(j.id, 'move', any ? { target: 'any', model: v.slice(4) } : { target: v, model: e.models[v] }), 'Job moved')) { close(true); o.refresh(); }
+      }, 'primary'));
+  });
+}
+
+// o: { ctx, printers, jobs (the queue, for reordering), refresh, group (waiting jobs of this list), idx,
+//      order: { dragging } when the row can be dragged and moved up or down (the queue list only), list }
+export function jobRow(j, o) {
+  const { ctx, group, idx, order } = o, e = env(ctx, o.printers);
+  const [stl, cls] = STATE[j.state] || [j.state, ''];
+  const waiting = j.state === 'queued', pending = j.state === 'pending_approval';
+  const admin = e.isAdminFor(j), own = e.isOwn(j);
+  const canOrder = !!order && (waiting || pending) && (admin || own);
+  const act = async (action, body, ok) => { if (await attempt(() => api.jobAction(j.id, action, body), ok)) o.refresh(); };
+  // Position is 0-based among the waiting jobs of the same printer (scope), or of all printers for "any" jobs; a user's pool holds only their own jobs.
+  const pool = (x0) => o.jobs.filter((x) => WAITING.includes(x.state) && (x0.target === 'any' || x.target === x0.target) && (e.isAdminFor(x0) || e.isOwn(x)));
+  const moveTo = (x0, neighbour) => {
+    const at = pool(x0).findIndex((x) => x.id === neighbour.id);
+    if (at < 0 || neighbour.id === x0.id) return;
+    return attempt(() => api.jobAction(x0.id, 'reorder', x0.target === 'any' ? { position: at } : { position: at, scope: x0.target }), undefined).then((ok) => ok && o.refresh());
+  };
+  const step = (dir) => {
+    const scope = group.filter((x) => admin || e.isOwn(x));
+    const n = scope[scope.findIndex((x) => x.id === j.id) + dir];
+    if (n) moveTo(j, n);
+  };
+  const acts = [];
+  if (canOrder && waiting) acts.push(
+    h('button', { class: 'icon-btn', 'aria-label': 'Move up', disabled: idx === 0, onclick: () => step(-1) }, icon('up')),
+    h('button', { class: 'icon-btn', 'aria-label': 'Move down', disabled: idx === group.length - 1, onclick: () => step(1) }, icon('down')));
+  if (pending && admin) acts.push(btn('Approve', () => act('approve', undefined, 'Approved'), 'sm primary'), btn('Reject', () => act('reject', undefined, 'Rejected'), 'sm danger'));
+  const blocked = waiting ? waitText(j) : '';
+  const why = blocked ? blocked + '.' : waiting ? e.nozzleWhy(j) : '';
+  if (waiting && admin) acts.push(btn('Start', () => startDialog(ctx, j, o), 'sm', { disabled: !!why, title: why || null }), btn('Skip', () => act('skip', undefined, 'Skipped'), 'sm'),
+    j.kind !== 'dry' && btn('Move…', () => moveDialog(ctx, j, o), 'sm'));
+  const { lines, toggle, tag } = startLines(j, o);
+  if (toggle) acts.push(toggle);
+  if (j.state === 'drying' && admin) acts.push(btn('Stop drying', () => act('stop', undefined, 'Drying stopped'), 'sm danger'));
+  if (['queued', 'pending_approval', 'sending', 'starting', 'printing'].includes(j.state) && (admin || own)) acts.push(btn('Cancel', () => act('cancel', undefined, 'Cancelled'), 'sm danger'));
+  const el = h('div', { class: 'job' + (pending ? ' pending' : ''), draggable: canOrder && waiting ? 'true' : null, 'data-id': j.id },
+    canOrder && waiting ? h('div', { class: 'grip', title: 'Drag to reorder', 'aria-hidden': 'true' }, icon('grip')) : h('div', { class: 'pos' }, waiting ? idx + 1 : ''),
+    j.kind === 'dry' ? h('div', { class: 'thumb' }, '♨') : thumb(j.plate_png),
+    h('div', { class: 'main' },
+      h('div', { class: 'row between' }, h('span', { class: 'title', title: j.name || j.source || j.file }, h('a', { href: '#/queue/' + j.id }, j.name || j.source || j.file)),
+        h('span', { class: 'row', style: 'gap:6px' }, blocked ? h('span', { title: why, 'data-blocked-pill': '' }, pill('Blocked', 'warn'))
+          : why && h('span', { title: why, 'data-nozzle-pill': j.nozzle }, pill(`needs ${j.nozzle} nozzle`, 'warn')), pill(stl, cls))),
+      h('div', { class: 'sub' },
+        h('span', { class: 'row', style: 'gap:6px' }, h('span', { class: 'avatar' }, (j.owner_name || '?')[0].toUpperCase()), j.owner_name, own && ' (you)'),
+        j.grams != null && h('span', null, j.grams.toFixed(0) + ' g'),
+        j.cost != null && h('span', null, money(j.cost)),
+        // The blocked text takes what is left of the line, so it never adds a line.
+        blocked && h('span', { 'data-blocked': '', title: `${blocked} · asked by ${askedBy(j)}`, style: 'flex:1 1 0;min-width:0;color:var(--warn);overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, `${blocked} · asked by ${askedBy(j)}`),
+        j.kind === 'dry' && h('span', null, `${unitName(j.dry)} · ${j.dry.temp}°C · ${j.dry.hours} h`),
+        j.options?.timelapse && h('span', null, 'timelapse'),
+        tag,
+        j.name && j.file && j.name !== j.file.replace(/\.gcode\.3mf$/, '') && h('span', null, j.source || j.file),
+        h('span', null, dateTime(j.finished_at || j.created_at))),
+      lines,
+      e.starts[j.id] && stepsView(e.starts[j.id]),
+      j.error && h('small', { style: 'color:var(--err)' }, j.error)),
+    acts.length ? h('div', { class: 'acts' }, acts) : null);
+  el.addEventListener('click', (ev) => { if (!ev.target.closest('button, a, input, select, label')) ctx.go('#/queue/' + j.id); });
+  if (order) {
+    if (canOrder && waiting) {
+      el.addEventListener('dragstart', (ev) => { order.dragging = j; el.classList.add('dragging'); ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', j.id); });
+      el.addEventListener('dragend', () => { order.dragging = null; el.classList.remove('dragging'); o.list.querySelectorAll('.over').forEach((x) => x.classList.remove('over')); });
+    }
+    el.addEventListener('dragover', (ev) => { if (order.dragging && order.dragging.id !== j.id && order.dragging.target === j.target && waiting) { ev.preventDefault(); el.classList.add('over'); } });
+    el.addEventListener('dragleave', () => el.classList.remove('over'));
+    el.addEventListener('drop', (ev) => { ev.preventDefault(); el.classList.remove('over'); const d = order.dragging; order.dragging = null; if (d) moveTo(d, j); });
+  }
+  return el;
+}
+
+// The same start facts for the job page: why it waits, when it starts and the auto-start switch. null for a job that is not waiting.
+export function startCard(j, o) {
+  if (j.state !== 'queued') return null;
+  const e = env(o.ctx, o.printers), { lines, toggle, tag } = startLines(j, o);
+  const blocked = waitText(j), why = blocked ? blocked + '.' : e.nozzleWhy(j);
+  return h('section', { class: 'card stack', style: 'gap:6px', 'data-start-card': '' }, h('div', { class: 'row between' }, h('h2', { style: 'margin:0' }, 'Start'),
+    blocked ? pill('Blocked', 'warn') : why && pill(`needs ${j.nozzle} nozzle`, 'warn')),
+  why && h('small', { style: 'color:var(--warn);overflow-wrap:anywhere' }, blocked ? `${blocked} · asked by ${askedBy(j)}` : why),
+  lines, toggle, tag);
+}
