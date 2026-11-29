@@ -47,7 +47,8 @@ Agents (an MCP server for Home Assistant, Claude through Assist) and automations
 Actions (reads answer with `return_response` only, writes may):
 
 - `druckwerk.get_printers`: status, progress, remaining time, layer, temperatures, AMS trays, HMS errors, current job, queue length. `druckwerk.get_queue`: waiting jobs per printer and `any`, pending approvals, history.
-- `druckwerk.add_to_queue` (a sliced `.gcode.3mf` in the share), `cancel_job`, `reorder_job`, `move_job`, `skip_job`, `approve_job`, `reject_job`, `retry_job`.
+- `druckwerk.add_to_queue` (a sliced `.gcode.3mf` in the share), `cancel_job`, `reorder_job`, `move_job`, `skip_job`, `approve_job`, `reject_job`, `retry_job`, `set_auto_start`.
+- Auto-start: a waiting job with auto-start on starts by itself when its printer is free and the filament, nozzle and build plate match. Before a print the app asks a vision model (the first Home Assistant AI task entity) whether a fresh camera frame shows an empty plate. If it is not sure, sees something, or fails, the job stays queued and the printer's admins get a notification.
 - `druckwerk.start_next` and `druckwerk.start_job` need `plate_clear: true` and `confirmed_by_person: true` and are refused otherwise. Agents must show the person the sliced plate review and a current `druckwerk.camera_snapshot` first and get an explicit yes.
 - `druckwerk.camera_snapshot`: saves `/media/druckwerk/<serial>-<time>.jpg` and returns the path.
 

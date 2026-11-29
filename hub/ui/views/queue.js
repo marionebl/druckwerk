@@ -9,6 +9,7 @@ const WAITING = ['queued', 'pending_approval'];
 // Open requests for a nozzle or spool change block a job; the hub sends them with the job.
 const waitText = (j) => (j.requests?.length ? 'Waiting for ' + j.requests.map((r) => r.wait).join(' and ') : '');
 const askedBy = (j) => (j.requests || []).map((r) => r.user_name + (r.note ? ': ' + r.note : '')).join('; ');
+const AUTO_HINT = 'Start by itself when the printer is free; a print starts only after a camera check finds the plate empty.';
 const STATE = { pending_approval: ['Needs approval', 'warn'], queued: ['Queued', ''], sending: ['Sending', 'ok'], starting: ['Starting', 'ok'], printing: ['Printing', 'ok'], drying: ['Drying', 'ok'], done: ['Done', 'ok'], failed: ['Failed', 'err'], cancelled: ['Cancelled', ''] };
 
 export async function mount(ctx, root, parts = []) {
@@ -95,6 +96,16 @@ export async function mount(ctx, root, parts = []) {
     });
   }
 
+  // A failed call puts the box back, because the unchanged list is not redrawn.
+  function autoToggle(j) {
+    const box = h('input', { type: 'checkbox', checked: !!j.auto_start, 'data-auto-start': '' });
+    box.addEventListener('change', async () => {
+      const on = box.checked;
+      if (await attempt(() => api.jobAction(j.id, 'auto-start', { on }), on ? 'Auto-start on' : 'Auto-start off')) refresh(); else box.checked = !on;
+    });
+    return h('label', { class: 'check-inline', title: AUTO_HINT }, box, 'Auto-start');
+  }
+
   function row(j, group, idx) {
     const [stl, cls] = STATE[j.state] || [j.state, ''];
     const waiting = j.state === 'queued', pending = j.state === 'pending_approval';
@@ -106,9 +117,11 @@ export async function mount(ctx, root, parts = []) {
       h('button', { class: 'icon-btn', 'aria-label': 'Move down', disabled: idx === group.length - 1, onclick: () => step(j, group, 1) }, icon('down')));
     if (pending && admin) acts.push(btn('Approve', () => act(j, 'approve', undefined, 'Approved'), 'sm primary'), btn('Reject', () => act(j, 'reject', undefined, 'Rejected'), 'sm danger'));
     const blocked = waiting ? waitText(j) : '';
+    const autoTag = waiting && !admin && j.auto_start;
     const why = blocked ? blocked + '.' : waiting ? nozzleWhy(j) : '';
     if (waiting && admin) acts.push(btn('Start', () => startDialog(j), 'sm', { disabled: !!why, title: why || null }), btn('Skip', () => act(j, 'skip', undefined, 'Skipped'), 'sm'),
       j.kind !== 'dry' && btn('Move…', () => moveDialog(j), 'sm'));
+    if (waiting && admin) acts.push(autoToggle(j));
     if (j.state === 'drying' && admin) acts.push(btn('Stop drying', () => act(j, 'stop', undefined, 'Drying stopped'), 'sm danger'));
     if (['queued', 'pending_approval', 'sending', 'starting', 'printing'].includes(j.state) && (admin || own)) acts.push(btn('Cancel', () => act(j, 'cancel', undefined, 'Cancelled'), 'sm danger'));
     const el = h('div', { class: 'job' + (pending ? ' pending' : ''), draggable: canOrder && waiting ? 'true' : null, 'data-id': j.id },
@@ -126,8 +139,11 @@ export async function mount(ctx, root, parts = []) {
           blocked && h('span', { 'data-blocked': '', title: `${blocked} · asked by ${askedBy(j)}`, style: 'flex:1 1 0;min-width:0;color:var(--warn);overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, `${blocked} · asked by ${askedBy(j)}`),
           j.kind === 'dry' && h('span', null, `${unitName(j.dry)} · ${j.dry.temp}°C · ${j.dry.hours} h`),
           j.options?.timelapse && h('span', null, 'timelapse'),
+          autoTag && h('span', { class: 'auto-tag', title: AUTO_HINT, 'data-auto-tag': '' }, 'Auto-start'),
           j.name && j.file && j.name !== j.file.replace(/\.gcode\.3mf$/, '') && h('span', null, j.source || j.file),
           h('span', null, dateTime(j.finished_at || j.created_at))),
+        waiting && j.auto_hold && h('small', { class: 'auto-hold', 'data-auto-hold': '' }, `Auto-start stopped: ${j.auto_hold}`),
+        waiting && j.auto_start && !j.auto_hold && j.auto_wait && h('small', { class: 'auto-wait', 'data-auto-wait': '' }, `Auto-start waits: ${j.auto_wait}`),
         starts[j.id] && stepsView(starts[j.id]),
         j.error && h('small', { style: 'color:var(--err)' }, j.error)),
       acts.length ? h('div', { class: 'acts' }, acts) : null);

@@ -1,0 +1,221 @@
+"""Auto-start: the first queued job of a printer starts by itself when it has auto_start on and the printer is free.
+
+It waits while a condition is unmet (printer busy, AMS drying, nozzle, filament or build plate mismatch) and says why on
+the job (auto_wait). Before a print it takes a fresh camera frame and asks a vision model (a Home Assistant AI task)
+whether the plate is empty. Any answer but "empty", or an error, stops auto-start for the job (auto_hold) and asks
+the printer's admins.
+"""
+import http.client
+import json
+import os
+import sys
+import threading
+import time
+import zipfile
+
+import filament
+import files
+from queue_engine import START_STATUS_AGE, STARTABLE
+
+IMAGE_KEEP = 20  # plate check frames kept per printer
+FRAME_TIMEOUT = 120  # minting plus the first keyframe can take a minute
+LIGHT_SETTLE = 3  # seconds for the camera's exposure after the chamber light comes on
+BED_NAMES = {"cool_plate": "Cool Plate", "eng_plate": "Engineering Plate", "hot_plate": "High Temp Plate",
+             "textured_plate": "Textured PEI Plate", "supertack_plate": "Supertack Plate"}
+PROMPT = (
+    "This is a frame from the chamber camera of a 3D printer, taken just before a new print starts. Decide if the "
+    "build plate (the flat sheet on the bed) is empty, so the print can start without hitting anything. Faint marks, "
+    "residue patterns, scratches or the logo printed on the sheet do not count. Anything standing or lying on the "
+    "plate (a print, a part, a tool, a scraper, loose filament, a purge blob) counts as not empty. If you cannot see "
+    "the whole plate well enough to be sure (too dark, blurred, covered, out of frame), answer unsure.")
+STRUCTURE = {
+    "plate": {"description": "empty, not_empty or unsure", "required": True,
+              "selector": {"select": {"options": ["empty", "not_empty", "unsure"]}}},
+    "reason": {"description": "one short sentence on what you see on the plate", "required": True, "selector": {"text": {}}},
+}
+
+
+def log(msg):
+    print("druckwerk: auto-start: " + msg, file=sys.stderr, flush=True)
+
+
+def slice_bed(path):
+    """The build plate a .gcode.3mf was sliced for ("High Temp Plate"), or None."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            s = json.loads(files.read_member(z, "Metadata/project_settings.config", files.CONFIG_MAX))
+        return s.get("curr_bed_type") or None if isinstance(s, dict) else None
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+        return None
+
+
+class AutoStart:
+    def __init__(self, app):
+        self.app = app
+        self.running = set()  # serials with a check under way; a check takes up to two minutes
+        self.lock = threading.Lock()
+
+    def tick(self):
+        """From the app's ticker: start a check thread for each printer whose first job may start by itself."""
+        for p in self.app.registry.all():
+            serial = p["serial"]
+            with self.lock:
+                if serial in self.running:
+                    continue
+            try:
+                job = self.candidate(serial)
+            except Exception as e:  # noqa: BLE001 - one printer's error must not stop the others
+                log("%s: %s" % (serial, e))
+                continue
+            if job:
+                with self.lock:
+                    self.running.add(serial)
+                threading.Thread(target=self.run, args=(serial, job["id"]), name="druckwerk-autostart", daemon=True).start()
+
+    def candidate(self, serial):
+        q = self.app.queue
+        with q.lock:
+            if q._busy(serial):
+                return None
+            job = q.next_for(serial)
+            return dict(job) if job and job.get("auto_start") and not job.get("auto_hold") else None
+
+    def run(self, serial, job_id):
+        try:
+            self.attempt(serial, job_id)
+        except Exception as e:  # noqa: BLE001 - nobody waits for this thread
+            log("%s: %s" % (serial, e))
+        finally:
+            with self.lock:
+                self.running.discard(serial)
+
+    def attempt(self, serial, job_id):
+        q = self.app.queue
+        with q.lock:
+            job = next((j for j in q.jobs if j["id"] == job_id), None)
+            if not job or job["state"] != "queued":
+                return
+            job = dict(job)
+        why = self.unmet(serial, job)
+        self.set_wait(job_id, why)
+        if why:
+            return
+        check = None
+        if job.get("kind") != "dry":
+            check = self.plate_check(serial)
+            if check["result"] != "empty":
+                return self.hold(serial, job, "Plate check: %s: %s" % (check["result"].replace("_", " "), check["reason"]), check)
+        try:
+            q.start(serial, plate_clear=True, job_id=job_id, confirmed=True)
+        except Exception as e:  # noqa: BLE001 - a refusal must not repeat every tick
+            with q.lock:
+                if next((j["state"] for j in q.jobs if j["id"] == job_id), None) != "queued":
+                    return  # a person started or removed it meanwhile
+            return self.hold(serial, job, "Start failed: %s" % (str(e) or e.__class__.__name__), check)
+        with q.lock:
+            if check:
+                job = next((j for j in q.jobs if j["id"] == job_id), None)
+                if job:
+                    job["plate_check"] = check
+                    q._save()
+        log("%s: started %s (%s)" % (serial, job_id, check["reason"] if check else "drying"))
+        self.app.sync()
+
+    # -- conditions --
+    def unmet(self, serial, job):
+        """Why the job cannot start now, or None. These clear by themselves or by a person, so they only wait."""
+        app, q = self.app, self.app.queue
+        status = app.state(app.registry.entities(serial)["print_status"], START_STATUS_AGE)
+        if status not in STARTABLE:
+            return "the printer is not ready (status: %s)" % (status or "unknown")
+        units = app.drying(serial, max_age=0)
+        if units is None:
+            return "the AMS drying state is unknown"
+        if any(u.get("active") for u in units):
+            return "the AMS is drying"
+        if job.get("kind") == "dry":
+            return None
+        path = os.path.join(app.share, job["file"])
+        need = job.get("filaments") or self.file_filaments(path)
+        if need and not q._filaments_fit(dict(job, filaments=need), serial):
+            return "the loaded filament does not match the job"
+        need, have = job.get("nozzle"), q.get_nozzle(serial)
+        if need and have and float(need) != float(have):
+            return "the job needs a %s mm nozzle; the printer has %s mm" % (need, have)
+        want = BED_NAMES.get(job["options"].get("bed_type")) or slice_bed(path)
+        plate = (app.registry.get(serial) or {}).get("plate_type")
+        if want and plate and want != plate:
+            return "the job is sliced for the %s; the printer has the %s" % (want, plate)
+        return None
+
+    @staticmethod
+    def file_filaments(path):
+        try:
+            return [{"type": x["type"], "colour": x["colour"]} for x in filament.slice_usage(path)["filaments"]]
+        except Exception:  # noqa: BLE001 - a file that says nothing does not block
+            return []
+
+    def set_wait(self, job_id, why):
+        q = self.app.queue
+        with q.lock:
+            job = next((j for j in q.jobs if j["id"] == job_id), None)
+            if job and job.get("auto_wait") != why:
+                job["auto_wait"] = why
+                q._save()
+
+    # -- plate check --
+    def plate_check(self, serial):
+        """{result: empty|not_empty|unsure|error, reason, at, image}; image is the frame's media source id."""
+        at = self.app.clock()
+        try:
+            try:  # a dark chamber gives "unsure"; the light is on during a print anyway
+                self.app.bridge_ok("POST", "/api/light/" + serial, {"on": True}, timeout=60)
+                time.sleep(LIGHT_SETTLE)
+            except Exception as e:  # noqa: BLE001 - the model still judges the frame
+                log("%s: light: %s" % (serial, e))
+            jpeg = self.frame(serial)
+            name = "autostart-%s-%d.jpg" % (serial, at)
+            os.makedirs(self.app.media_dir, exist_ok=True)
+            with open(os.path.join(self.app.media_dir, name), "wb") as f:
+                f.write(jpeg)
+            old = sorted(n for n in os.listdir(self.app.media_dir) if n.startswith("autostart-%s-" % serial))
+            for n in old[:-IMAGE_KEEP]:
+                os.remove(os.path.join(self.app.media_dir, n))
+            image = "media-source://media_source/local/%s/%s" % (os.path.basename(self.app.media_dir), name)
+            entity = self.ai_task()
+            if not entity:
+                return {"result": "error", "reason": "Home Assistant has no AI task entity", "at": at, "image": image}
+            answer = self.app.ha.call_service("ai_task", "generate_data", {
+                "entity_id": entity, "task_name": "Druckwerk plate check", "instructions": PROMPT, "structure": STRUCTURE,
+                "attachments": [{"media_content_id": image, "media_content_type": "image/jpeg"}]}, response=True)
+            data = ((answer or {}).get("service_response") or {}).get("data") or {}
+            result = data.get("plate") if data.get("plate") in ("empty", "not_empty", "unsure") else "unsure"
+            return {"result": result, "reason": str(data.get("reason") or "no reason given")[:300], "at": at, "image": image}
+        except Exception as e:  # noqa: BLE001 - no answer is not an empty plate
+            return {"result": "error", "reason": str(e) or e.__class__.__name__, "at": at, "image": None}
+
+    def frame(self, serial):
+        """A camera frame taken after this call began, as JPEG bytes."""
+        conn = http.client.HTTPConnection(*self.app.bridge, timeout=FRAME_TIMEOUT)
+        try:
+            conn.request("GET", "/api/camera/%s/snapshot?fresh=1" % serial)
+            r = conn.getresponse()
+            raw = r.read()
+        finally:
+            conn.close()
+        if r.status != 200 or not (r.getheader("Content-Type") or "").startswith("image/jpeg"):
+            raise RuntimeError("the camera gave no picture (HTTP %s)" % r.status)
+        return raw
+
+    def ai_task(self):
+        return next(iter(sorted(e for e in self.app.ha.states() if e.startswith("ai_task."))), None)
+
+    # -- escalation --
+    def hold(self, serial, job, why, check=None):
+        log("%s: holding %s: %s" % (serial, job["id"], why))
+        try:
+            self.app.queue.hold_auto_start(job["id"], why, check)
+        except Exception as e:  # noqa: BLE001 - the job may be gone; the notice still goes out
+            log("hold %s: %s" % (job["id"], e))
+        self.app.emit("auto_start_held", serial, job, reason=why)
+        self.app.sync()

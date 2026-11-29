@@ -1,0 +1,154 @@
+"""Auto-start: a queued job starts by itself only on a free printer, with every condition met and a plate check that says empty."""
+import json
+import os
+import zipfile
+
+import pytest
+
+from hubfakes import ADMIN, SERIAL, USER, FakeBridge, st, wait_threads
+from test_notify import notes, push
+
+AI = "ai_task.home"
+
+
+@pytest.fixture
+def hub(hub, monkeypatch):
+    import autostart
+    monkeypatch.setattr(autostart, "LIGHT_SETTLE", 0)
+    hub.setup_printers()
+    hub.set_print(gcode_state="IDLE")
+    hub.ha.s.update({AI: st("2026-11-29"), "person.ada": st("not_home", user_id=ADMIN)})
+    push(hub, {"person.ada": "mobile_app_ada"})
+    return hub
+
+
+def model_says(hub, plate, reason="seen", fail=None):
+    """The AI task answers with plate (empty|not_empty|unsure); fail: it raises instead."""
+    real = hub.ha.call_service
+
+    def call(domain, service, data, response=False):
+        if domain == "ai_task":
+            hub.ha.calls.append((domain, service, data))
+            if fail:
+                raise RuntimeError(fail)
+            return {"changed_states": [], "service_response": {"conversation_id": "c", "data": {"plate": plate, "reason": reason}}}
+        return real(domain, service, data, response)
+    hub.ha.call_service = call
+
+
+def ai_calls(hub):
+    return [c for c in hub.ha.calls if c[0] == "ai_task"]
+
+
+def armed_job(hub, file="a"):
+    job = hub.queue_job(file=file)
+    status, body = hub.req("POST", "/api/queue/%s/auto-start" % job["id"], {"on": True}, user=ADMIN)
+    assert status == 200 and body["auto_start"] is True, body
+    return job
+
+
+def run(hub):
+    hub.app.tick_all()
+    wait_threads("druckwerk-autostart")
+
+
+def job_now(hub, job_id):
+    return next(j for j in hub.app.queue.jobs + hub.app.queue.history if j["id"] == job_id)
+
+
+def test_an_empty_plate_starts_the_job_with_a_fresh_frame(hub):
+    model_says(hub, "empty", "only marks on the sheet")
+    job = armed_job(hub)
+    run(hub)
+    assert len(hub.sent()) == 1
+    j = job_now(hub, job["id"])
+    assert j["state"] == "starting" and j["plate_check"]["result"] == "empty"
+    (_, _, data), = ai_calls(hub)
+    image = data["attachments"][0]["media_content_id"]
+    assert data["entity_id"] == AI and image == j["plate_check"]["image"]
+    assert ("/api/light/" + SERIAL, {"on": True}) in [(p, b) for p, b in FakeBridge.log]
+    saved = os.path.join(hub.app.media_dir, image.rsplit("/", 1)[1])
+    with open(saved, "rb") as f:
+        assert b"/api/camera/%s/snapshot?fresh=1" % SERIAL.encode() in f.read()  # the fake bridge echoes the path
+
+
+@pytest.mark.parametrize("plate,fail", [("not_empty", None), ("unsure", None), ("empty", "model down")])
+def test_anything_but_empty_holds_the_job_and_asks_the_admins_also_when_away(hub, plate, fail):
+    model_says(hub, plate, "a part is on the plate", fail=fail)
+    job = armed_job(hub)
+    run(hub)
+    hub.app.notifier.flush()
+    assert hub.sent() == []
+    j = job_now(hub, job["id"])
+    assert j["state"] == "queued" and j["auto_hold"].startswith("Plate check: ")
+    assert ("druckwerk_auto_start_held" in [e for e, _ in hub.ha.events])
+    (service, data), = [n for n in notes(hub) if n[0] == "mobile_app_ada"]
+    assert data["message"].startswith("Auto-start stopped for a.")
+    assert data["data"]["actions"][0]["action"] == "DRUCKWERK_START_%s_%s" % (SERIAL, job["id"])
+    run(hub)  # a held job is not checked again
+    assert len(ai_calls(hub)) == 1
+
+
+def test_turning_it_on_again_clears_the_hold(hub):
+    model_says(hub, "not_empty")
+    job = armed_job(hub)
+    run(hub)
+    model_says(hub, "empty")
+    armed = hub.req("POST", "/api/queue/%s/auto-start" % job["id"], {"on": True}, user=ADMIN)[1]
+    assert armed["auto_hold"] is None
+    run(hub)
+    assert len(hub.sent()) == 1
+
+
+def test_a_job_without_auto_start_waits_for_a_person(hub):
+    model_says(hub, "empty")
+    hub.queue_job()
+    run(hub)
+    assert hub.sent() == [] and ai_calls(hub) == []
+
+
+@pytest.mark.parametrize("change,why", [
+    (lambda hub: hub.set_print(gcode_state="RUNNING"), "the printer is not ready"),
+    (lambda hub: setattr(FakeBridge, "drying", [{"ams_id": 0, "active": True, "left_min": 30}]), "the AMS is drying"),
+    # During drying the AMS reports its trays as empty.
+    (lambda hub: hub.set_print(ams={"ams": [{"id": "0", "tray": [{"id": "0", "state": 0}]}]}), "the loaded filament"),
+    (lambda hub: hub.app.registry.printers[SERIAL].update(plate_type="Textured PEI Plate"), "the job is sliced for the High Temp Plate"),
+])
+def test_an_unmet_condition_waits_without_a_check_and_says_why(hub, change, why):
+    model_says(hub, "empty")
+    job = armed_job(hub, file="e")
+    change(hub)
+    run(hub)
+    assert hub.sent() == [] and ai_calls(hub) == []
+    j = job_now(hub, job["id"])
+    assert j["state"] == "queued" and j["auto_wait"].startswith(why) and not j.get("auto_hold")
+
+
+@pytest.fixture(autouse=True)
+def sliced_e(hub):
+    """e.gcode.3mf: sliced for the High Temp Plate with one PETG filament the printer has."""
+    hub.seed_share()
+    src = os.path.join(hub.s.SHARE, "a.gcode.3mf")
+    dest = os.path.join(hub.s.SHARE, "e.gcode.3mf")
+    with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dest, "w") as z:
+        for n in zin.namelist():
+            z.writestr(n, zin.read(n))
+        z.writestr("Metadata/project_settings.config", json.dumps({"curr_bed_type": "High Temp Plate"}))
+    return dest
+
+
+def test_a_matching_plate_type_starts(hub):
+    model_says(hub, "empty")
+    hub.app.registry.printers[SERIAL].update(plate_type="High Temp Plate")
+    armed_job(hub, file="e")
+    run(hub)
+    assert len(hub.sent()) == 1
+
+
+def test_only_an_admin_turns_it_on_and_only_for_waiting_jobs(hub):
+    job = hub.queue_job()
+    hub.grant(USER)
+    assert hub.req("POST", "/api/queue/%s/auto-start" % job["id"], {"on": True}, user=USER)[0] == 403
+    assert hub.req("POST", "/api/queue/%s/auto-start" % job["id"], {"on": "yes"}, user=ADMIN)[0] == 400
+    off = hub.req("POST", "/api/queue/%s/auto-start" % job["id"], {"on": False}, user=ADMIN)[1]
+    assert off["auto_start"] is False

@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.38.0 (unreleased)
+
+- Auto-start for queue jobs (toggle on a waiting job, admins of the printer; `druckwerk.set_auto_start`). The first job of a printer with auto-start on starts by itself when the printer is free.
+- It waits, and says why on the job, while the printer is not idle, the AMS dries, or the job's filament, nozzle or build plate does not match the printer.
+- Before a print it turns the chamber light on, takes a fresh camera frame and asks the first Home Assistant AI task entity if the plate is empty. Any other answer, or an error, stops auto-start for the job and notifies the printer's admins (also when away) with a "Plate clear, start" button.
+
 ## 3.37.0 (unreleased)
 
 - New print: the 3D preview shows the model STL (the plate as placed, same bed frame as the G-code) as a translucent shaded mesh. The "Model" button hides it; it follows the layer range and the explode slider. History and the printer page have no STL there and show no button.
