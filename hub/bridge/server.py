@@ -59,6 +59,9 @@ SUSPECT_TTL = float(env("DW_SUSPECT_TTL", "600"))  # a camera timeout is dropped
 STATUS_CACHE = float(env("DW_STATUS_CACHE", "5"))
 STATUS_TIMEOUT = float(env("DW_STATUS_TIMEOUT", "8"))  # under the hub's 10 s, so the hub gets our answer, not its own timeout
 STATUS_STALE = float(env("DW_STATUS_STALE", "600"))
+# Live 2026-11-29: the daemon kept running but every /status call timed out for hours, until a restart. A printer whose status
+# fails this long is probed like after a camera timeout, and the daemon restarts when the probe gets no answer.
+STATUS_DEAD = float(env("DW_STATUS_DEAD", "120"))
 PRINT_DAEMON_TIMEOUT = float(env("DW_PRINT_TIMEOUT", "280"))  # seconds; the app waits 300 s, so the bridge answers first
 RETRY_WINDOW = float(env("DW_RETRY_WINDOW", "60"))  # seconds a print start or command waits for a daemon that is not up
 UPLOAD_MAX = 64 * 1024 * 1024  # the hub takes uploads up to this size (hub/files.py MAX_UPLOAD); the body carries it as base64
@@ -195,6 +198,7 @@ class Daemon:
         self.started = self.last_restart = 0.0
         self.suspect = None  # {serial, since, silent} of a camera URL timeout that still needs a look
         self.bad_since = None  # since when /health did not answer although the process runs
+        self.status_bad = {}  # serial -> since when its /status calls fail
         threading.Thread(target=self.loop, daemon=True).start()
         threading.Thread(target=self.monitor, daemon=True).start()
 
@@ -217,6 +221,17 @@ class Daemon:
             return
         log("[%s] camera timeout %.0fs after daemon start: will probe the printer status" % (self.acc.id, age))
         self.suspect = {"serial": serial, "since": time.time(), "silent": False}
+
+    def status_result(self, serial, ok):
+        """A /status call answered or failed: failing for STATUS_DEAD seconds makes the printer a suspect, as a camera timeout does."""
+        now = time.time()
+        if ok:
+            self.status_bad.pop(serial, None)
+            return
+        since = self.status_bad.setdefault(serial, now)
+        if now - since >= STATUS_DEAD and not self.suspect and now - self.started >= START_GRACE:
+            log("[%s] status %s failed for %.0fs: will probe the printer status" % (self.acc.id, serial, now - since))
+            self.suspect = {"serial": serial, "since": now, "silent": False}
 
     def stamp(self, serial):
         """(sequence_id, t_utc) of the cached status; None when the daemon does not answer."""
@@ -290,6 +305,7 @@ class Daemon:
 
     def restart(self):
         """Make the daemon reread the credentials."""
+        self.status_bad = {}  # failures of the old process say nothing about the new one
         self.wake.set()
         p = self.proc
         if p and p.poll() is None:
@@ -534,9 +550,11 @@ def status(h, serial):
             try:
                 code, raw, ctype = call("GET", acc.url("/status/" + serial), timeout=STATUS_TIMEOUT)
                 st.failure = (code, raw, ctype)
+                acc.daemon.status_result(serial, True)
             except Upstream as e:
                 st.failure = (503, json.dumps({"error": "daemon not reachable"}).encode(), "application/json")
                 log("[%s] status %s: %s" % (acc.id, serial, e))
+                acc.daemon.status_result(serial, False)
             st.runs += 1
             if st.failure[0] == 200:
                 st.raw, st.ctype, st.at, st.failure = raw, ctype, time.time(), None
