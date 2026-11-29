@@ -7,7 +7,6 @@ import { stepsView, watchStart } from './progress.js';
 import { gcodePreview } from './preview.js';
 import { entry } from './history.js';
 import { jobRow, startLines } from './jobrow.js';
-import { remoteCard, tickAgo } from './remote.js';
 
 export async function mount(ctx, root, [serial]) {
   if (!ctx.me.setup_done && !ctx.isAdmin()) {
@@ -235,18 +234,23 @@ async function grid(ctx, root) {
   const refresh = () => { last = ''; poll(); };
   // Shared printers are for HA admins: the install acts as one identity on the host. A failed read leaves the list out.
   const shared = () => (ctx.isAdmin() ? api.remotePrinters().catch(() => []) : []);
-  let ps = null, rps = [];
+  let ps = null, rps = [], remote = null;
   const draw = () => {
     const sig = JSON.stringify([ps, rps]);
-    if (sig === last) return tickAgo(list);
+    if (sig === last) return remote?.tickAgo(list);
     last = sig;
-    clear(list, ps.length || rps.length ? [...ps.map(card), ...rps.map((rp) => remoteCard(rp, { refresh }))] : ctx.isAdmin()
+    clear(list, ps.length || rps.length ? [...ps.map(card), ...rps.map((rp) => remote.remoteCard(rp, { refresh }))] : ctx.isAdmin()
       ? h('div', { class: 'empty' }, 'No printers yet. They appear here automatically when a logged-in cloud account has a printer. ', h('a', { href: '#/setup' }, 'Open setup'), '.')
       : empty('No printers yet. An admin can grant you access, or add printers in the setup wizard.'));
   };
   // The local cards never wait for the shared ones: a slow repo read must not hold the page.
   const poll = async () => {
-    Promise.resolve(shared()).then((r) => { rps = r; if (ps) draw(); });
+    // Loaded only when there are shared printers: one module less on the page's first request burst.
+    Promise.resolve(shared()).then(async (r) => {
+      if (r.length) remote ??= await import('./remote.js');
+      rps = r;
+      if (ps) draw();
+    });
     try {
       ps = await api.printers();
       draw();
