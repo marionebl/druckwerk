@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.46.0 (unreleased)
+
+- Shared queue: log in with GitHub (device flow) instead of creating and pasting tokens. The Access page has a GitHub card and guided host steps: create the repo, install the app on it, pick it. Adding a peer can invite their GitHub user to the repo. A peer connects with the pairing code alone and the install accepts the invitation. Tokens and the `plates_token` option still work and win on the host.
+
 ## 3.45.2 (unreleased)
 
 - A list answer cut by a reload or a dropped connection no longer counts as an empty list, and no longer replaces the cached list. Before, the Printers page could show no printers until the next good answer.

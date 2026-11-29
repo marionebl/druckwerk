@@ -152,6 +152,23 @@ def check_viewer(page, shot):
     assert note["disabled"] and note["note"] == "One object on this plate", note
 
 
+def check_github(page, go, shot):
+    """Device flow login on the Access page: button, code, then logged in with the host steps."""
+    go("#/access", "#github-card")
+    page.get_by_role("button", name="Log in with GitHub").click()
+    page.wait_for_selector("#github-card >> text=WDJB-MJHT")
+    assert "Waiting for GitHub" in page.locator("#github-card").text_content()
+    link = page.get_by_role("link", name="Open github.com/login/device")
+    assert link.get_attribute("target") == "_blank", "the device page opens in a new tab"
+    shot("access-github-pending")
+    page.evaluate("fetch('api/_mock/github-approve').then((r) => r.text())")
+    page.wait_for_selector("#github-card >> text=Logged in as", timeout=10000)
+    page.wait_for_selector("#host-steps")
+    shot("access-github-connected")
+    page.get_by_role("button", name="Log out").click()
+    page.wait_for_selector("#github-card >> text=Log in to share")
+
+
 def check_cloud_down(page, go, shot):
     """The mock's cloud library stops answering: the tab says so instead of showing old spools."""
     ALLOW_502.append("api/spools")
@@ -1285,7 +1302,8 @@ def check_phone_layout(page, base, ident, go):
 P9 = {"double": check_double_submit, "usercache": check_user_switch, "leave": check_engine_leave, "fresh": check_fresh_keeps_plate,
       "restart": check_restart_reloads, "offlinetext": check_offline_text, "upload": check_upload_retry, "variant": check_variant_preview,
       "cover": check_cover_same_origin, "stalekey": check_stale_keyboard, "dryfocus": check_dry_focus, "route": check_route_table,
-      "histtimer": check_history_timer, "evict": check_cache_eviction, "stl": check_stl_trailing, "gl": check_paint_contexts, "phone": check_phone_layout}
+      "histtimer": check_history_timer, "evict": check_cache_eviction, "stl": check_stl_trailing, "gl": check_paint_contexts, "phone": check_phone_layout,
+      "github": lambda page, base, ident, go: ident == "admin" and check_github(page, go, lambda name: None)}
 
 
 def walk(page, ident, base, shot, inject):
@@ -1457,6 +1475,8 @@ def walk(page, ident, base, shot, inject):
         row = page.locator("tr", has_text="Jonas Example").filter(has_text="Office P1S").first
         row.wait_for()
         assert "Active" in row.text_content() and "Office P1S" in row.text_content(), "new grant row shows: " + row.text_content()
+        if MOCKED:
+            check_github(page, go, shot)
         go("#/setup", ".wizard .card")
         shot("setup-menu-reopen")
 

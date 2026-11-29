@@ -3,11 +3,14 @@ import { api } from '../api.js';
 import { h, clear, icon, btn, field, pill, empty, attempt, dateTime, loading, toast } from '../util.js';
 import { ago } from './remote.js';
 
+let ghCache = null;  // the last GitHub state, so the card draws at once on the next visit
+
 export async function mount(ctx, root) {
-  const tableBox = h('div', null, loading()), formBox = h('div'), peersBox = h('div'), remotesBox = h('div');
+  const tableBox = h('div', null, loading()), formBox = h('div'), githubBox = h('div'), peersBox = h('div'), remotesBox = h('div');
   let users = [], printers = [], entities = [], grants = [], peers = [], remotes = [], issued = null;  // issued: the pairing code, shown once
+  let gh = ghCache, repos = [], ghTimer = null;
   root.append(h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'Access'), h('div', { class: 'sub' }, 'Who may use which printer, and when')), h('a', { class: 'btn', href: '#/setup' }, icon('gear', 18), 'Setup wizard')),
-    h('div', { class: 'stack' }, tableBox, formBox, peersBox, remotesBox));
+    h('div', { class: 'stack' }, tableBox, formBox, githubBox, peersBox, remotesBox));
   const pname = (s) => (s === '*' ? 'All printers' : printers.find((p) => p.serial === s)?.name || s);
 
   async function load() {
@@ -16,6 +19,58 @@ export async function mount(ctx, root) {
         api.haEntities(['schedule', 'input_boolean', 'binary_sensor', 'person']), api.peers(), api.remotes()]);
     } catch (e) { clear(tableBox, empty(e.message)); return; }
     draw();
+    refreshGh();
+  }
+
+  // The GitHub card: its state comes from its own route, polled every 3 s while a login code waits.
+  async function refreshGh() {
+    clearTimeout(ghTimer);
+    const sig = () => JSON.stringify([gh?.connected, gh?.queue_repo, gh?.own_token, repos]), before = sig();
+    try { gh = ghCache = await api.github(); } catch { return; }
+    if (gh.connected && !gh.own_token) { try { repos = await api.githubRepos(); } catch { repos = []; } }
+    clear(githubBox, githubCard());
+    if (before !== sig()) { clear(peersBox, peersCard()); clear(formBox, form()); clear(remotesBox, remotesCard()); }
+    if (gh.pending) ghTimer = setTimeout(() => { if (root.isConnected) refreshGh(); }, 3000);
+  }
+
+  const hostSteps = () => gh?.configured && gh.connected && !gh.own_token;
+
+  function githubCard() {
+    if (!gh?.configured) return null;
+    let body;
+    if (gh.pending) {
+      body = [h('div', { class: 'row', style: 'flex-wrap:nowrap;align-items:center' },
+        h('b', { 'aria-label': 'Login code', style: 'font:600 32px/1.2 ui-monospace,monospace;letter-spacing:.1em' }, gh.pending.user_code),
+        btn('Copy', () => navigator.clipboard?.writeText(gh.pending.user_code).then(() => toast('Copied', 'ok'), () => toast('Copy failed', 'error')), 'sm')),
+      h('p', { style: 'margin:8px 0' }, h('a', { href: gh.pending.verification_uri, target: '_blank', rel: 'noopener' }, 'Open github.com/login/device'), ' and enter the code.'),
+      h('p', { class: 'muted', style: 'margin:0;min-height:1.4em' }, 'Waiting for GitHub…')];
+    } else if (gh.connected) {
+      body = [h('div', { class: 'row', style: 'flex-wrap:nowrap;align-items:center;justify-content:space-between' },
+        h('span', null, 'Logged in as ', h('b', null, gh.login)),
+        btn('Log out', async () => { if (await attempt(() => api.githubLogout())) refreshGh(); }, 'sm')),
+      h('p', { class: 'muted', style: 'margin:8px 0 0;min-height:1.4em' }, gh.error || '')];
+    } else {
+      body = [h('p', { class: 'muted', style: 'margin:0 0 8px' }, 'Log in to share a printer queue without GitHub tokens.'),
+        h('div', null, btn('Log in with GitHub', async () => { if (await attempt(() => api.githubLogin())) refreshGh(); }, 'primary')),
+        h('p', { class: 'muted', style: 'margin:8px 0 0;min-height:1.4em', role: 'status' }, gh.error || '')];
+    }
+    return h('section', { class: 'card', id: 'github-card' }, h('h2', null, 'GitHub'), body);
+  }
+
+  function hostStepsView() {
+    const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
+    const pick = h('select', { 'aria-label': 'Shared repo' }, h('option', { value: '' }, 'Choose a repo'),
+      repos.filter((r) => r.push).map((r) => h('option', { value: r.full_name, selected: r.full_name === gh.queue_repo }, r.full_name)));
+    return h('div', { class: 'stack-sm', id: 'host-steps' },
+      h('b', null, 'Set up the shared repo'),
+      h('ol', { style: 'margin:0;padding-left:20px' },
+        h('li', null, link(gh.new_repo_url, 'Create the repo'), ' (private).'),
+        h('li', null, link(gh.install_url, 'Install the app on it'), '.'),
+        h('li', null, 'Pick the repo here.')),
+      h('div', { class: 'row', style: 'flex-wrap:nowrap' }, pick,
+        btn('Refresh', async () => { repos = await attempt(() => api.githubRepos()) || repos; clear(peersBox, peersCard()); }, 'sm'),
+        btn('Save', async () => { if (await attempt(() => api.setQueueRepo(pick.value), 'Saved')) refreshGh(); }, 'sm')),
+      h('p', { class: 'muted', style: 'margin:0;min-height:1.4em' }, gh.queue_repo ? 'Saved repo: ' + gh.queue_repo : 'No repo saved yet.'));
   }
 
   function draw() {
@@ -36,6 +91,7 @@ export async function mount(ctx, root) {
           } }, icon('trash')))))))
         : empty('No grants yet. HA admins always have access.')));
     clear(formBox, form());
+    clear(githubBox, githubCard());
     clear(peersBox, peersCard());
     clear(remotesBox, remotesCard());
   }
@@ -77,14 +133,19 @@ export async function mount(ctx, root) {
 
   function peersCard() {
     const name = h('input', { type: 'text', maxlength: 40, placeholder: 'Name of the other install, e.g. Tillmann', autocomplete: 'off' });
+    const ghUser = hostSteps() && h('input', { type: 'text', maxlength: 39, placeholder: 'GitHub user name', autocomplete: 'off', spellcheck: 'false' });
+    const invite = issued?.invite && ({ invited: `Invited ${issued.invite.user} to the repo.`, member: `${issued.invite.user} already has access to the repo.` }[issued.invite.status]
+      || `Could not invite ${issued.invite.user}: ${issued.invite.message}. Invite them on GitHub.`);
     const code = issued && h('div', { class: 'stack-sm' },
       h('b', null, 'Pairing code for ' + issued.name),
+      invite && h('p', { class: 'muted', style: 'margin:0' }, invite),
       h('p', { class: 'muted', style: 'margin:0' }, 'Shown once. Give it to them; they paste it into their Druckwerk. Then add a grant for the peer above.'),
       h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('input', { type: 'text', readonly: true, value: issued.code, style: 'flex:1;min-width:0', 'aria-label': 'Pairing code' }),
         btn('Copy', () => navigator.clipboard?.writeText(issued.code).then(() => toast('Copied', 'ok'), () => toast('Copy failed', 'error')), 'sm'),
         btn('Done', () => { issued = null; draw(); }, 'sm')));
     return h('section', { class: 'card' }, h('h2', null, 'Peers'),
       h('p', { class: 'muted', style: 'margin:0 0 8px' }, 'Other Druckwerk installs that share a printer queue through the plates repo. A peer is never an admin; grants decide what it may do.'),
+      hostSteps() ? hostStepsView() : null,
       code,
       peers.length ? h('table', { class: 'stack-sm' },
         h('thead', null, h('tr', null, ['Name', 'Added', ''].map((t) => h('th', null, t)))),
@@ -96,8 +157,9 @@ export async function mount(ctx, root) {
           } }, icon('trash')))))))
         : empty('No peers yet.'),
       h('div', { class: 'form' }, field('Add a peer', name),
+        ghUser ? field('Their GitHub user name', ghUser, 'Optional. They get an invitation to the repo.') : null,
         h('div', null, btn([icon('plus', 18), 'Add peer'], async () => {
-          const made = await attempt(() => api.addPeer(name.value), 'Peer added');
+          const made = await attempt(() => api.addPeer(name.value, ghUser ? ghUser.value.trim() : ''), 'Peer added');
           if (made) { issued = made; load(); }
         }, 'primary'))));
   }
@@ -105,6 +167,8 @@ export async function mount(ctx, root) {
   function remotesCard() {
     const code = h('input', { type: 'text', placeholder: 'dwpeer1.…', autocomplete: 'off', spellcheck: 'false' });
     const token = h('input', { type: 'password', placeholder: 'GitHub token with contents read and write on the repo', autocomplete: 'off' });
+    const loggedIn = gh?.configured && gh.connected;
+    const note = h('p', { class: 'muted', style: 'margin:0;min-height:1.4em', role: 'status' });
     return h('section', { class: 'card', id: 'remotes-card' }, h('h2', null, 'Shared printers'),
       h('p', { class: 'muted', style: 'margin:0 0 8px' }, 'Printers of another Druckwerk install, shared with you through its plates repo. Ask its admin for a pairing code. They show on the Printers page and in New print.'),
       remotes.length ? h('table', { class: 'stack-sm' },
@@ -118,9 +182,16 @@ export async function mount(ctx, root) {
             if (confirm(`Stop using the printers of ${r.host}? Jobs already sent stay in its queue.`) && await attempt(() => api.deleteRemote(r.repo), 'Removed')) load();
           } }, icon('trash')))))))
         : empty('No shared printers yet.'),
-      h('div', { class: 'form' }, field('Pairing code', code), field('GitHub token', token, 'Stored on this install only. It is never shown again.'),
+      h('div', { class: 'form' }, field('Pairing code', code), field('GitHub token', token, loggedIn ? 'Not needed: your GitHub login is used.' : 'Stored on this install only. It is never shown again.'),
+        note,
         h('div', null, btn([icon('plus', 18), 'Connect'], async () => {
-          if (await attempt(() => api.addRemote(code.value, token.value), 'Connected')) load();
+          clear(note);
+          const done = await attempt(() => api.addRemote(code.value, token.value).catch((e) => {
+            const url = /https:\/\/github\.com\/\S+\/invitations/.exec(e.message)?.[0];
+            if (url) note.append('Accept the invitation on GitHub, then press Connect again: ', h('a', { href: url, target: '_blank', rel: 'noopener' }, url));
+            throw e;
+          }), 'Connected');
+          if (done) load();
         }, 'primary'))));
   }
   load();

@@ -38,6 +38,7 @@ from gcode_guard import file_nozzle
 from ha import HAError, HAUnavailable
 from queue_access import Access, Caller, Forbidden, Grants, Unauthorized, caller_from_headers
 from queue_engine import START_STATUS_AGE, WAITING, NotFound, Queue, QueueError
+from github_login import GitHubError, GitHubLogin
 from queue_peers import Peers
 from queue_registry import Registry, check_nozzles, write_json
 from remotes import Remotes, RemoteError
@@ -65,6 +66,7 @@ MIME = {"html": "text/html; charset=utf-8", "css": "text/css; charset=utf-8", "j
 MEDIA_ROOTS = ("/media", "/share")  # where a queue file may be named by absolute path (config.yaml maps media read-write)
 MEDIA_DIR = "/media/druckwerk"  # snapshots and plate images of the actions
 SLICED = re.compile(r"Metadata/plate_\d+\.gcode")
+GITHUB_USER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 TASKS_TTL = 60  # seconds a printer's cloud task list is reused
 SPOOLS_TTL = 30  # seconds an account's cloud filament library is reused
 STALE_AFTER = 60  # seconds after which a printer view from an earlier status call is marked stale
@@ -204,7 +206,8 @@ class App:
         self.nozzle_requests = nozzles.NozzleRequests(data_dir)
         self.grants = Grants(self.registry, data_dir, self._grant_state, clock)
         self.peers = Peers(data_dir, clock)
-        self.remotes = Remotes(data_dir, clock, lambda serial: bool(self.registry.get(serial)), log=log)
+        self.github = GitHubLogin(data_dir, clock, log=log)
+        self.remotes = Remotes(data_dir, clock, lambda serial: bool(self.registry.get(serial)), log=log, login=self.github)
         slicer.extra_printers = self.remote_slicer_printers
         self.access = Access(self.registry, self.grants, self.get_user)
         self.queue = Queue(self.registry, data_dir, self.state, self._call_service, self.get_trays, clock=clock,
@@ -213,7 +216,7 @@ class App:
                            get_start_state=lambda e: self.state(e, START_STATUS_AGE),
                            on_drop=self.drop_job_files, has_file=lambda j: os.path.isfile(self.share_path(j)),
                            busy_until=self.busy_until, set_speed=self.set_speed)
-        self.plates_inbox = None  # set by hub.py when the app has a plates token
+        self.plates_inbox = None  # set by hub.py
         self.media_roots = list(MEDIA_ROOTS)
         self.media_dir = MEDIA_DIR
         self.sender, self.watchdog, self.notifier, self.integration = Sender(self), Watchdog(self), Notifier(self), Integration(self)
@@ -1845,12 +1848,66 @@ class App:
     def get_peers(self, h, m, q, c):
         return [{k: p[k] for k in ("peer", "name", "created_at")} for p in self.peers.items]
 
-    def post_peers(self, h, m, q, c):
-        """The pairing code holds the secret and is shown once; the repo is the plates inbox repo."""
+    def queue_creds(self):
+        """(repo, token) of the plates inbox: the option plates_token wins, else the GitHub login with the saved repo."""
         from plates_inbox import load_options
-        peer = self.peers.add(h.json().get("name"))
-        code = shared_queue.encode_code(load_options(self.data_dir)["repo"], self.host_label(), peer["peer"], peer["secret"])
-        return {"peer": peer["peer"], "name": peer["name"], "code": code}
+        o = load_options(self.data_dir)
+        if o["token"]:
+            return o["repo"], o["token"]
+        return self.github.queue_repo(), self.github.token()
+
+    def uses_login(self):
+        from plates_inbox import load_options
+        return not load_options(self.data_dir)["token"]
+
+    def post_peers(self, h, m, q, c):
+        """The pairing code holds the secret and is shown once; the repo is the one the plates inbox uses."""
+        from plates_inbox import load_options
+        b = h.json()
+        user = str(b.get("github_user") or "").strip().lstrip("@")
+        if user and not GITHUB_USER.fullmatch(user):
+            raise ValueError("not a GitHub user name")
+        login = self.uses_login() and bool(self.github.token())
+        repo = self.queue_creds()[0] if login else load_options(self.data_dir)["repo"]
+        if login and not repo:
+            raise ValueError("choose the shared repo in the GitHub card first")
+        peer = self.peers.add(b.get("name"))
+        code = shared_queue.encode_code(repo, self.host_label(), peer["peer"], peer["secret"])
+        out = {"peer": peer["peer"], "name": peer["name"], "code": code}
+        if user and login:
+            out["invite"] = self.github.invite(repo, user)
+        return out
+
+    def github_view(self):
+        slug = self.github.app_slug
+        return dict(self.github.status(), queue_repo=self.github.queue_repo(), own_token=not self.uses_login(),
+                    new_repo_url="https://github.com/new?name=druckwerk-queue&visibility=private",
+                    install_url="https://github.com/apps/%s/installations/new" % slug)
+
+    def github_call(self, fn, *a):
+        try:
+            return fn(*a)
+        except GitHubError as e:
+            raise HttpError(502, str(e))
+
+    def get_github(self, h, m, q, c):
+        return self.github_view()
+
+    def post_github_login(self, h, m, q, c):
+        self.github_call(self.github.start)
+        return self.github_view()
+
+    def delete_github(self, h, m, q, c):
+        self.github.logout()
+        return self.github_view()
+
+    def get_github_repos(self, h, m, q, c):
+        return self.github_call(self.github.repos)
+
+    def put_github_queue_repo(self, h, m, q, c):
+        repo = str(h.json().get("repo") or "")
+        self.github_call(self.github.set_queue_repo, repo)
+        return self.github_view()
 
     def delete_peer(self, h, m, q, c):
         """A new peer with the same name gets the same id, so the old grants go with it."""
@@ -2129,6 +2186,11 @@ class App:
             ("POST", r"/api/tools/([a-z_]+)", self.post_operation(actions.run_tool)),
             ("GET", r"/api/grants", w(self.get_grants)),
             ("POST", r"/api/grants", w(self.post_grants)),
+            ("GET", r"/api/github", w(self.get_github, "ha_admin")),
+            ("POST", r"/api/github/login", w(self.post_github_login, "ha_admin")),
+            ("DELETE", r"/api/github", w(self.delete_github, "ha_admin")),
+            ("GET", r"/api/github/repos", w(self.get_github_repos, "ha_admin")),
+            ("PUT", r"/api/github/queue-repo", w(self.put_github_queue_repo, "ha_admin")),
             ("GET", r"/api/peers", w(self.get_peers, "ha_admin")),
             ("POST", r"/api/peers", w(self.post_peers, "ha_admin")),
             ("DELETE", r"/api/peers/([a-z0-9-]{1,32})", w(self.delete_peer, "ha_admin")),

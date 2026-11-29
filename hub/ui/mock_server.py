@@ -473,6 +473,8 @@ def start_dry(serial, d):
 
 PEERS = [{"peer": "tillmann", "name": "Tillmann", "created_at": int(time.time()) - 5 * 86400}]
 # Shared printers (peer side): one remote with one printer, as the hub would read its state.json
+GH = {"pending": None, "login": "", "queue_repo": ""}  # GitHub login: pending is set by POST /api/github/login, approved by /api/_mock/github-approve
+GH_REPOS = [{"full_name": "mario/druckwerk-queue", "private": True, "push": True}, {"full_name": "mario/notes", "private": True, "push": False}]
 RSERIAL = "FAKE-H2S-HOST1"
 REMOTE = {"repos": [{"repo": "tillmann/druckwerk-plates", "host": "Tillmann's workshop", "peer": "mario", "added_at": int(time.time()) - 86400}],
           "sent": [], "asked": [], "late": False}
@@ -984,8 +986,31 @@ class H(BaseHTTPRequestHandler):
             FEEDBACK.append(b)
             return ok({"ok": True})
         # admin-only
-        if path.startswith("api/remote") or path.startswith("api/peers"):
+        if path.startswith("api/remote") or path.startswith("api/peers") or path.startswith("api/github"):
             need_admin()
+        gh_view = lambda: {"configured": True, "app_slug": "druckwerk-queue", "connected": bool(GH["login"]), "login": GH["login"],
+                           "pending": GH["pending"], "error": None, "queue_repo": GH["queue_repo"], "own_token": False,
+                           "new_repo_url": "https://github.com/new?name=druckwerk-queue&visibility=private",
+                           "install_url": "https://github.com/apps/druckwerk-queue/installations/new"}
+        if path == "api/github" and m == "GET":
+            return ok(gh_view())
+        if path == "api/github/login" and m == "POST":
+            GH["pending"] = {"user_code": "WDJB-MJHT", "verification_uri": "https://github.com/login/device", "expires_at": int(time.time()) + 900}
+            return ok(gh_view())
+        if path == "api/github" and m == "DELETE":
+            GH.update(pending=None, login="", queue_repo="")
+            return ok(gh_view())
+        if path == "api/_mock/github-approve":
+            GH.update(pending=None, login="mario-example")
+            return ok({})
+        if path == "api/github/repos" and m == "GET":
+            return ok(GH_REPOS)
+        if path == "api/github/queue-repo" and m == "PUT":
+            repo = J().get("repo")
+            if not any(r["full_name"] == repo and r["push"] for r in GH_REPOS):
+                raise Err(400, "this repo is not reachable: install the app on it first")
+            GH["queue_repo"] = repo
+            return ok(gh_view())
         if path == "api/peers" and m == "GET":
             return ok(PEERS)
         if path == "api/peers" and m == "POST":
@@ -993,7 +1018,10 @@ class H(BaseHTTPRequestHandler):
             if not name:
                 raise Err(400, "name must be 1 to 40 characters with a letter or digit in it")
             PEERS.append({"peer": re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-"), "name": name, "created_at": int(time.time())})
-            return ok({**PEERS[-1], "code": "dwpeer1." + secrets.token_urlsafe(60)})
+            out = {**PEERS[-1], "code": "dwpeer1." + secrets.token_urlsafe(60)}
+            if J().get("github_user") and GH["login"]:
+                out["invite"] = {"user": J()["github_user"], "status": "invited"}
+            return ok(out)
         r = re.fullmatch(r"api/peers/([a-z0-9-]+)", path)
         if r and m == "DELETE":
             PEERS[:] = [x for x in PEERS if x["peer"] != r.group(1)]

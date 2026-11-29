@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote
 
+import github_login
 import shared_queue
 from queue_registry import read_json, write_json
 
@@ -29,8 +30,9 @@ class RemoteError(Exception):
 
 
 class Remotes:
-    def __init__(self, data_dir, clock=time.time, is_local=lambda serial: False, api=API, log=lambda msg: None):
+    def __init__(self, data_dir, clock=time.time, is_local=lambda serial: False, api=API, log=lambda msg: None, login=None):
         self.clock, self.is_local, self.api, self.log = clock, is_local, api.rstrip("/"), log
+        self.login = login  # the GitHub login (github_login.GitHubLogin): its token serves remotes stored with "login": true
         self.lock = threading.RLock()
         self.path = os.path.join(data_dir, "remotes.json")
         self.sent_path = os.path.join(data_dir, "remote_sent.json")
@@ -48,18 +50,26 @@ class Remotes:
     def add(self, code, token):
         pair = shared_queue.decode_code(code)
         token = str(token or "").strip()
-        if not token:
-            raise ValueError("a GitHub token is required")
+        if not token and not (self.login and self.login.token()):
+            raise ValueError("a GitHub token is required, or log in with GitHub first")
         with self.lock:
             if any(r["repo"] == pair["repo"] for r in self.items):
                 raise ValueError("this repo is already connected")
-        remote = dict(pair, token=token, added_at=int(self.clock()))
+        remote = dict(pair, token=token, added_at=int(self.clock())) if token else dict(pair, login=True, added_at=int(self.clock()))
+        if remote.get("login"):
+            try:
+                self.login.accept_invitation(pair["repo"])
+            except Exception as e:  # noqa: BLE001 - the read check below says what is wrong
+                self.log("remote %s: invitation: %s" % (pair["repo"], e))
         try:
             info = self._call(remote, "GET", "")
         except RemoteError as e:
-            raise ValueError("the token cannot read %s: %s" % (pair["repo"], e))
+            if remote.get("login") and getattr(e, "code", None) != 401:
+                raise ValueError("your GitHub login cannot read %s. Accept the invitation on GitHub, then press Connect again: "
+                                 "https://github.com/%s/invitations" % (pair["repo"], pair["repo"]))
+            raise ValueError("the %s cannot read %s: %s" % ("login" if remote.get("login") else "token", pair["repo"], e))
         if (info.get("permissions") or {}).get("push") is False:
-            raise ValueError("the token needs contents write access to %s" % pair["repo"])
+            raise ValueError("the %s needs contents write access to %s" % ("login" if remote.get("login") else "token", pair["repo"]))
         with self.lock:
             self.items.append(remote)
             write_json(self.path, self.items)
@@ -85,7 +95,7 @@ class Remotes:
 
     def view(self, r):
         """Never the token or the secret."""
-        return {"repo": r["repo"], "host": r["host"], "peer": r["peer"], "added_at": r["added_at"],
+        return {"login": bool(r.get("login")), "repo": r["repo"], "host": r["host"], "peer": r["peer"], "added_at": r["added_at"],
                 "last_poll": self.polled.get(r["repo"]), "last_error": self.errors.get(r["repo"]),
                 "printers": len(self.states.get(r["repo"], {}))}
 
@@ -94,16 +104,20 @@ class Remotes:
 
     # -- github --
     def _call(self, remote, method, path, body=None, accept="application/vnd.github+json", raw=False):
+        token = remote.get("token") or (self.login.token() if remote.get("login") and self.login else "")
+        if not token:
+            raise RemoteError("Log in with GitHub first")
         url = "%s/repos/%s%s" % (self.api, remote["repo"], "/" + quote(path, safe="/") if path else "")
         req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
-                                     headers={"Authorization": "Bearer " + remote["token"], "Accept": accept,
+                                     headers={"Authorization": "Bearer " + token, "Accept": accept,
                                               "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "druckwerk"})
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 data = r.read()
         except urllib.error.HTTPError as e:
             e.close()
-            err = RemoteError("GitHub answered %d for %s %s" % (e.code, method, path.split("?")[0] or remote["repo"]))
+            err = RemoteError(github_login.EXPIRED if e.code == 401 and remote.get("login") else
+                              "GitHub answered %d for %s %s" % (e.code, method, path.split("?")[0] or remote["repo"]))
             err.code = e.code
             raise err
         except (urllib.error.URLError, OSError) as e:

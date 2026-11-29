@@ -58,8 +58,9 @@ def load_options(data_dir):
 
 
 class PlatesInbox:
-    def __init__(self, app, repo, token, data_dir, api=API, clock=time.time):
+    def __init__(self, app, repo, token, data_dir, api=API, clock=time.time, creds=None):
         self.app, self.repo, self.token, self.api, self.clock = app, repo, token, api.rstrip("/"), clock
+        self.creds = creds  # returns (repo, token) and is read at each poll: a new GitHub login needs no restart
         self.dir = os.path.join(data_dir, "plates-inbox")
         self.taken_path = os.path.join(data_dir, "plates_taken.json")
         self.taken = []  # "<id>/<file>" of plates that became a job, so a failed delete cannot make a second one
@@ -80,12 +81,21 @@ class PlatesInbox:
         self.rejected = {}  # (key, blob sha) -> reason, in memory: a changed file or a restart looks again
         self.rejected_dirs = {}  # folder -> its id (GitHub's tree sha) when every file in it was rejected: skipped until the id changes
         self.last_poll, self.last_error = None, None
-        self.enabled = bool(token) and bool(REPO.fullmatch(repo or ""))
+        self.enabled = False
+        self._refresh()
 
     @classmethod
     def from_options(cls, app, data_dir):
         o = load_options(data_dir)
-        return cls(app, o["repo"], o["token"], data_dir)
+        return cls(app, o["repo"], o["token"], data_dir, creds=app.queue_creds)
+
+    def _refresh(self):
+        if self.creds:
+            repo, token = self.creds()
+            if repo != self.repo:  # what was learned about the old repo does not apply to the new one
+                self.published, self.rejected, self.rejected_dirs = {}, {}, {}
+            self.repo, self.token = repo, token
+        self.enabled = bool(self.token) and bool(REPO.fullmatch(self.repo or ""))
 
     def status(self):
         """For the Setup view; never the token."""
@@ -93,9 +103,9 @@ class PlatesInbox:
                 "last_error": self.last_error, "taken": len(self.taken)}
 
     def run(self, stop):
-        if not self.enabled:
+        if not self.enabled and not self.creds:
             return log("plates inbox is off (no plates_token)")
-        log("plates inbox polls %s every %d s" % (self.repo, EVERY))
+        log("plates inbox polls %s every %d s" % (self.repo, EVERY) if self.enabled else "plates inbox is off until a token or a GitHub login and repo is set")
         while True:
             self.poll()
             if stop.wait(EVERY):
@@ -159,6 +169,7 @@ class PlatesInbox:
     # -- one poll --
     def poll(self):
         """One pass over plates/. Returns the number of jobs added. Never raises."""
+        self._refresh()
         if not self.enabled:
             return 0
         added, errors = 0, []
