@@ -160,6 +160,16 @@
           "job_id"
         ]
       },
+      "druckwerk_set_auto_start": {
+        "properties": [
+          "job_id",
+          "on"
+        ],
+        "required": [
+          "job_id",
+          "on"
+        ]
+      },
       "druckwerk_skip_job": {
         "properties": [
           "job_id"
@@ -308,6 +318,17 @@
     "retry_job": {
       "fields": {
         "job_id": {
+          "required": true
+        }
+      },
+      "response": "optional"
+    },
+    "set_auto_start": {
+      "fields": {
+        "job_id": {
+          "required": true
+        },
+        "on": {
           "required": true
         }
       },
