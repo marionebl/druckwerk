@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.43.0 (unreleased)
+
+- Shared queue, host side (`hub/SHARED_QUEUE.md`): the Access view has a Peers section (add a peer and copy its pairing code once, list, remove), and a peer can be chosen in the grant form. A peer acts as `peer:<id>`, is never an admin, and works under its grants.
+- Plates inbox with peers: only plates signed by a peer are taken (HMAC-SHA256 over the file's SHA-256), owned by that peer. Signed cancel and move requests in `printers/<serial>/requests/` follow the queue's own rules. The app writes `printers/<serial>/state.json` for each printer a peer has a grant on.
+- New routes `GET/POST /api/peers` and `DELETE /api/peers/{peer}` (HA admins). Without peers nothing changes.
+
 ## 3.42.0 (unreleased)
 
 - History: a running print shows as "Printing" (cloud status 4) and has no end time; the cloud sends an end time 18 s after the start while it runs. The running print now gets its camera frame.

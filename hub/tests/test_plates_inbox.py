@@ -1,4 +1,5 @@
 """Plates inbox: a fake GitHub API on a loopback port, the real hub app and queue."""
+import base64
 import hashlib
 import json
 import os
@@ -8,8 +9,9 @@ from urllib.parse import unquote
 
 import pytest
 
-from hubfakes import GCODE, SERIAL, SERIAL2, USER, make_3mf
+from hubfakes import ADMIN, GCODE, SERIAL, SERIAL2, USER, make_3mf
 from plates_inbox import MAX_BYTES, PlatesInbox, load_options
+from shared_queue import plate_message, request_message, sha256_hex, sign
 
 REPO, TOKEN = "fake-owner/fake-plates", "fake-token-123"
 
@@ -19,6 +21,7 @@ class FakeGitHub(BaseHTTPRequestHandler):
     sizes = {}  # path -> size to announce instead of the real one
     requests = []  # (method, path, authorization)
     delete_fail = False
+    puts = []  # paths written through PUT
 
     def reply(self, code, body, raw=False):
         data = body if raw else json.dumps(body).encode()
@@ -47,8 +50,10 @@ class FakeGitHub(BaseHTTPRequestHandler):
             return self.reply(200, data, raw=True) if data is not None else self.reply(404, {})
         path = path[len("contents/"):]
         if path == "plates":
-            ids = sorted({p.split("/")[1] for p in t.tree})
+            ids = sorted({p.split("/")[1] for p in t.tree if p.startswith("plates/")})
             return self.reply(200, [{"type": "dir", "name": i, "path": "plates/" + i, "sha": t.tree_sha(i)} for i in ids]) if ids else self.reply(404, {})
+        if path in t.tree:  # one file: an object, as GitHub answers
+            return self.reply(200, {"type": "file", "name": path.rsplit("/", 1)[1], "path": path, "sha": hashlib.sha1(t.tree[path]).hexdigest()})
         files = [(p, d) for p, d in sorted(t.tree.items()) if p.startswith(path + "/")]
         if not files:
             return self.reply(404, {})
@@ -67,6 +72,18 @@ class FakeGitHub(BaseHTTPRequestHandler):
         del t.tree[path]
         self.reply(200, {"commit": {}})
 
+    def do_PUT(self):
+        t = FakeGitHub
+        t.requests.append(("PUT", self.path, self.headers.get("Authorization")))
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        path = unquote(self.path[len("/repos/%s/contents/" % REPO):])
+        old = t.tree.get(path)
+        if not body.get("message") or (old is not None and body.get("sha") != hashlib.sha1(old).hexdigest()):
+            return self.reply(409, {"message": "sha does not match"})
+        t.tree[path] = base64.b64decode(body["content"])
+        t.puts.append(path)
+        self.reply(200, {"content": {"sha": hashlib.sha1(t.tree[path]).hexdigest()}})
+
     def log_message(self, *a):
         pass
 
@@ -75,7 +92,7 @@ class FakeGitHub(BaseHTTPRequestHandler):
 def gh(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setenv("no_proxy", "127.0.0.1")
-    FakeGitHub.tree, FakeGitHub.sizes, FakeGitHub.requests, FakeGitHub.delete_fail = {}, {}, [], False
+    FakeGitHub.tree, FakeGitHub.sizes, FakeGitHub.requests, FakeGitHub.delete_fail, FakeGitHub.puts = {}, {}, [], False, []
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitHub)
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     yield "http://127.0.0.1:%d" % server.server_address[1]
@@ -228,3 +245,267 @@ def test_a_name_with_a_space_does_not_break_the_delete(hub, gh, tmp_path):
     box = inbox(hub, gh)
     assert box.poll() == 1
     assert box.status()["last_error"] is None and FakeGitHub.tree == {}
+
+
+# -- shared queue, host side (hub/SHARED_QUEUE.md) --
+PEER = "tillmann"
+FOLDER = "a1b2c3d4e5f6"
+STATE = "printers/%s/state.json" % SERIAL
+
+
+def host_with_peer(hub, gh, approval=False, grant=True):
+    """An inbox on a host that has the peer Tillmann (and by default a grant for him on the first printer)."""
+    box = inbox(hub, gh)
+    box.clock = lambda: hub.now
+    peer = hub.app.peers.add("Tillmann")
+    if grant:
+        hub.app.grants.add("peer:" + peer["peer"], SERIAL, needs_approval=approval)
+    return box, peer
+
+
+def push_signed(tmp_path, peer, id=FOLDER, name="cube.gcode.3mf", printer=SERIAL, job="Cube", secret=None, data=None, extra=None):
+    data = data if data is not None else plate_bytes(tmp_path)
+    sig = sign(secret or peer["secret"], plate_message(peer["peer"], id, name, sha256_hex(data), printer, job))
+    meta = {"printer": printer, "name": job, "peer": peer["peer"], "sig": sig, **(extra or {})}
+    push(tmp_path, id=id, name=name, meta=meta, data=data)
+
+
+def put_request(peer, action="cancel", job_id="", position=None, rid="c0ffee000001", at=1000, secret=None, serial=SERIAL):
+    sig = sign(secret or peer["secret"], request_message(peer["peer"], rid, action, job_id, position, at))
+    FakeGitHub.tree["printers/%s/requests/%s.json" % (serial, rid)] = json.dumps(
+        {"id": rid, "peer": peer["peer"], "action": action, "job_id": job_id, "position": position, "created_at": at, "sig": sig}).encode()
+
+
+def state_file():
+    return json.loads(FakeGitHub.tree[STATE])
+
+
+def test_unsigned_plate_on_a_host_with_a_peer_is_rejected(hub, gh, tmp_path):
+    box, peer = host_with_peer(hub, gh)
+    push(tmp_path, meta={"printer": SERIAL})  # no peer
+    push(tmp_path, "b", meta={"printer": SERIAL, "peer": PEER})  # a peer but no sig
+    assert box.poll() == 0 and hub.app.queue.jobs == []
+    assert "plates/p1/cube.gcode.3mf" in FakeGitHub.tree and "plates/b/cube.gcode.3mf" in FakeGitHub.tree
+
+
+def test_a_plate_without_job_json_is_rejected_on_a_host_with_a_peer(hub, gh, tmp_path):
+    box, _ = host_with_peer(hub, gh)
+    push(tmp_path)
+    assert box.poll() == 0 and hub.app.queue.jobs == []
+
+
+@pytest.mark.parametrize("how", ["tampered file", "wrong secret", "unknown peer", "changed name"])
+def test_a_forged_plate_is_rejected(hub, gh, tmp_path, how):
+    box, peer = host_with_peer(hub, gh)
+    if how == "tampered file":  # signed for other bytes than the ones in the repo
+        sig = sign(peer["secret"], plate_message(PEER, FOLDER, "cube.gcode.3mf", sha256_hex(b"other"), SERIAL, "Cube"))
+        push(tmp_path, FOLDER, meta={"printer": SERIAL, "name": "Cube", "peer": PEER, "sig": sig})
+    elif how == "wrong secret":
+        push_signed(tmp_path, peer, secret="x" * 43)
+    elif how == "unknown peer":
+        push_signed(tmp_path, dict(peer, peer="mallory"))
+    else:
+        push_signed(tmp_path, peer)
+        meta = json.loads(FakeGitHub.tree["plates/%s/job.json" % FOLDER])
+        FakeGitHub.tree["plates/%s/job.json" % FOLDER] = json.dumps(dict(meta, name="Other")).encode()
+    assert box.poll() == 0 and hub.app.queue.jobs == []
+    assert "plates/%s/cube.gcode.3mf" % FOLDER in FakeGitHub.tree
+    assert "signature" in box.status()["last_error"]
+
+
+def test_a_signed_plate_belongs_to_the_peer_and_waits_for_approval(hub, gh, tmp_path):
+    box, peer = host_with_peer(hub, gh, approval=True)
+    hub.owner("u-other", SERIAL)  # the printer's owner must not become the job's owner
+    push_signed(tmp_path, peer, extra={"owner": "Ben"})  # owner is ignored
+    assert box.poll() == 1
+    job = hub.app.queue.jobs[0]
+    assert (job["owner_user_id"], job["owner_name"], job["state"], job["name"]) == ("peer:tillmann", "Tillmann", "pending_approval", "Cube")
+    assert FakeGitHub.tree.get("plates/%s/cube.gcode.3mf" % FOLDER) is None
+
+
+def test_a_signed_plate_without_approval_is_queued(hub, gh, tmp_path):
+    box, peer = host_with_peer(hub, gh)
+    push_signed(tmp_path, peer)
+    assert box.poll() == 1
+    assert hub.app.queue.jobs[0]["state"] == "queued" and hub.app.queue.jobs[0]["owner_user_id"] == "peer:tillmann"
+
+
+def test_a_signed_plate_for_a_printer_without_a_peer_grant_is_rejected(hub, gh, tmp_path):
+    box, peer = host_with_peer(hub, gh)
+    hub.owner("u-other", SERIAL)  # a fallback to the printer owner would accept it
+    hub.app.grants.items.clear()
+    push_signed(tmp_path, peer)
+    assert box.poll() == 0 and hub.app.queue.jobs == []
+    assert "plates/%s/cube.gcode.3mf" % FOLDER in FakeGitHub.tree
+
+
+def test_a_rejected_peer_plate_is_listed_in_state_json(hub, gh, tmp_path):
+    box, peer = host_with_peer(hub, gh)
+    push_signed(tmp_path, peer, printer=SERIAL2)  # no grant on the second printer
+    push_signed(tmp_path, peer, id="b1b2c3d4e5f6", secret="x" * 43)
+    box.poll()
+    rejected = state_file()["rejected"]
+    assert {r["folder"] for r in rejected} == {FOLDER, "b1b2c3d4e5f6"} and all(r["peer"] == PEER and r["error"] for r in rejected)
+    box.poll()
+    assert len(state_file()["rejected"]) == 2  # a second poll does not list them again
+
+
+def refresh(hub, box):
+    """Past the one-minute limit of state.json, so that a change shows in it."""
+    hub.now += 61
+    box.poll()
+
+
+def queue_peer_job(hub, gh, box, peer, tmp_path, id=FOLDER):
+    push_signed(tmp_path, peer, id=id)
+    assert box.poll() == 1
+    return hub.app.queue.jobs[-1]
+
+
+def test_cancel_request_for_the_peers_own_job(hub, gh, tmp_path):
+    box, peer = host_with_peer(hub, gh)
+    job = queue_peer_job(hub, gh, box, peer, tmp_path)
+    put_request(peer, "cancel", job["id"])
+    box.poll()
+    refresh(hub, box)
+    assert hub.app.queue.jobs == [] and hub.app.queue.history[-1]["state"] == "cancelled"
+    assert "printers/%s/requests/c0ffee000001.json" % SERIAL not in FakeGitHub.tree
+    assert [(r["id"], r["peer"], r["ok"]) for r in state_file()["requests"]] == [("c0ffee000001", PEER, True)]
+
+
+def test_cancel_request_for_another_users_job_is_refused(hub, gh, tmp_path):
+    box, peer = host_with_peer(hub, gh)
+    other = hub.queue_job(user=ADMIN)
+    put_request(peer, "cancel", other["id"])
+    box.poll()
+    refresh(hub, box)
+    assert [j["id"] for j in hub.app.queue.jobs] == [other["id"]] and hub.app.queue.jobs[0]["state"] == "queued"
+    r = state_file()["requests"][0]
+    assert r["ok"] is False and "own jobs" in r["error"]
+    assert "printers/%s/requests/c0ffee000001.json" % SERIAL not in FakeGitHub.tree
+
+
+def test_a_replayed_request_id_is_ignored(hub, gh, tmp_path):
+    box, peer = host_with_peer(hub, gh)
+    first = queue_peer_job(hub, gh, box, peer, tmp_path)
+    put_request(peer, "cancel", first["id"])
+    box.poll()
+    second = queue_peer_job(hub, gh, box, peer, tmp_path, id="b1b2c3d4e5f6")
+    put_request(peer, "cancel", second["id"])  # the same request id again, e.g. written back by a stale client
+    box.poll()
+    refresh(hub, box)
+    assert [j["id"] for j in hub.app.queue.jobs] == [second["id"]]
+    assert len(state_file()["requests"]) == 1
+
+
+def test_a_request_with_a_bad_signature_does_nothing(hub, gh, tmp_path):
+    box, peer = host_with_peer(hub, gh)
+    job = queue_peer_job(hub, gh, box, peer, tmp_path)
+    put_request(peer, "cancel", job["id"], secret="x" * 43)
+    box.poll()
+    assert len(hub.app.queue.jobs) == 1 and state_file()["requests"] == []
+
+
+def test_move_request_reorders_among_the_peers_own_jobs(hub, gh, tmp_path):
+    box, peer = host_with_peer(hub, gh)
+    a = queue_peer_job(hub, gh, box, peer, tmp_path)
+    b = queue_peer_job(hub, gh, box, peer, tmp_path, id="b1b2c3d4e5f6")
+    put_request(peer, "move", b["id"], position=0)
+    box.poll()
+    refresh(hub, box)
+    assert [j["id"] for j in hub.app.queue.jobs] == [b["id"], a["id"]]
+    assert state_file()["requests"][0]["ok"] is True
+
+
+def test_state_json_has_the_printer_and_its_queue(hub, gh, tmp_path):
+    box, peer = host_with_peer(hub, gh, approval=True)
+    job = queue_peer_job(hub, gh, box, peer, tmp_path)
+    mine = hub.queue_job(user=ADMIN)
+    refresh(hub, box)
+    s = state_file()
+    assert (s["v"], s["host"], s["serial"], s["name"], s["model"]) == (1, "Druckwerk", SERIAL, "Lab", "H2S")
+    assert s["updated_at"] == 1061 and s["online"] is True and s["status"] == "running"
+    assert s["progress"] == 40 and s["remaining_min"] == 73  # 42 % rounded to 5
+    by_id = {q["id"]: q for q in s["queue"]}
+    assert by_id[job["id"]]["peer"] == PEER and by_id[job["id"]]["owner_name"] == "Tillmann" and by_id[job["id"]]["state"] == "pending_approval"
+    assert by_id[mine["id"]]["peer"] is None and by_id[mine["id"]]["position"] == 1
+    assert {"id", "name", "state", "owner_name", "peer", "position", "expected_start", "error", "grams", "print_seconds"} <= set(by_id[job["id"]])
+    assert s["done"] == [] and s["requests"] == [] and "printers/%s/state.json" % SERIAL2 not in FakeGitHub.tree
+
+
+def test_state_json_lists_finished_peer_jobs(hub, gh, tmp_path):
+    box, peer = host_with_peer(hub, gh)
+    job = queue_peer_job(hub, gh, box, peer, tmp_path)
+    put_request(peer, "cancel", job["id"])
+    box.poll()
+    refresh(hub, box)
+    assert [(d["id"], d["state"], d["peer"]) for d in state_file()["done"]] == [(job["id"], "cancelled", PEER)]
+
+
+def test_state_json_is_written_at_most_once_a_minute_and_every_15_minutes(hub, gh, tmp_path):
+    box, peer = host_with_peer(hub, gh)
+    box.poll()
+    assert FakeGitHub.puts == [STATE]
+    hub.now += 59
+    box.poll()
+    assert FakeGitHub.puts == [STATE]  # unchanged
+    hub.set_print(mc_percent=60)  # a change inside the minute waits for it
+    box.poll()
+    assert FakeGitHub.puts == [STATE]
+    hub.now += 2
+    box.poll()
+    assert FakeGitHub.puts == [STATE, STATE] and state_file()["updated_at"] == 1061 and state_file()["progress"] == 60
+    hub.now += 14 * 60
+    box.poll()
+    assert len(FakeGitHub.puts) == 2  # 14 min without a change
+    hub.now += 60
+    box.poll()
+    assert len(FakeGitHub.puts) == 3 and state_file()["updated_at"] == 1061 + 15 * 60
+
+
+def test_state_json_is_replaced_with_the_current_sha_after_a_restart(hub, gh, tmp_path):
+    box, peer = host_with_peer(hub, gh)
+    box.poll()
+    box2 = PlatesInbox(hub.app, REPO, TOKEN, hub.app.data_dir, api=gh, clock=lambda: hub.now)  # forgets the sha it had
+    box2.poll()
+    assert FakeGitHub.puts == [STATE, STATE]
+
+
+def test_no_peers_means_no_state_and_no_request_listing(hub, gh, tmp_path):
+    box = inbox(hub, gh)
+    hub.app.grants.add("peer:ghost", SERIAL)
+    push(tmp_path, meta={"owner": "Ben"})
+    assert box.poll() == 1 and FakeGitHub.puts == []
+    assert not any("/printers/" in p for _, p, _ in FakeGitHub.requests)
+
+
+def test_peers_api_never_returns_the_secret_and_needs_an_ha_admin(hub):
+    st, made = hub.req("POST", "/api/peers", {"name": "Tillmann"}, user="u-admin")
+    assert st == 200 and made["peer"] == "tillmann" and made["code"].startswith("dwpeer1.")
+    from shared_queue import decode_code
+    code = decode_code(made["code"])
+    assert code["peer"] == "tillmann" and code["host"] == "Druckwerk" and code["repo"] == "marionebl/druckwerk-plates" and code["secret"]
+    st, listed = hub.req("GET", "/api/peers", user="u-admin")
+    assert st == 200 and [p["peer"] for p in listed] == ["tillmann"] and code["secret"] not in json.dumps(listed) and "secret" not in listed[0]
+    assert code["secret"] not in json.dumps(hub.req("GET", "/api/grants", user="u-admin")[1])
+    for method, path, body in (("GET", "/api/peers", None), ("POST", "/api/peers", {"name": "X"}), ("DELETE", "/api/peers/tillmann", None)):
+        assert hub.req(method, path, body, user=USER)[0] == 403
+    assert hub.req("POST", "/api/peers", {"name": "tillmann!"}, user="u-admin")[0] == 400  # the same id
+    assert hub.req("POST", "/api/peers", {"name": "!!!"}, user="u-admin")[0] == 400
+
+
+def test_deleting_a_peer_removes_it_and_its_grants(hub):
+    hub.req("POST", "/api/peers", {"name": "Tillmann"}, user="u-admin")
+    hub.setup_printers()
+    st, g = hub.req("POST", "/api/grants", {"user_id": "peer:tillmann", "printer": SERIAL, "role": "user"}, user="u-admin")
+    assert st == 200 and g["user_name"] == "Tillmann (peer)"
+    assert hub.req("POST", "/api/grants", {"user_id": "peer:nobody", "printer": SERIAL, "role": "user"}, user="u-admin")[0] == 400
+    assert hub.req("DELETE", "/api/peers/tillmann", user="u-admin")[0] == 200
+    assert hub.req("GET", "/api/peers", user="u-admin")[1] == [] and hub.app.grants.items == []
+    assert hub.req("DELETE", "/api/peers/tillmann", user="u-admin")[0] == 404
+
+
+def test_a_peer_is_never_an_admin(hub):
+    from queue_access import Caller
+    peer = hub.app.peers.add("Tillmann")
+    assert hub.app.access.is_global_admin(Caller("peer:" + peer["peer"], "Tillmann", "Tillmann")) is False

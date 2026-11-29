@@ -65,9 +65,9 @@ function restarting(err, text = RESTARTING) {
 // Stale-while-revalidate for the lists people open first. The first read of a list in a page load is answered from the
 // cache (per HA user, localStorage) while the network answers behind it; when the answer differs the shell redraws the view
 // ('druckwerk:fresh'). Every storage call may throw (private window, blocked data): then there is no cache and nothing changes.
-const SWR = /^api\/(printers|spools|queue|history|load-requests|nozzle-requests|grants|ha\/(users|entities))(\?.*)?$/;
+const SWR = /^api\/(printers|spools|queue|history|load-requests|nozzle-requests|grants|peers|ha\/(users|entities))(\?.*)?$/;
 const RELATED = { history: ['queue', 'history', 'printers'], queue: ['queue', 'history', 'printers'], jobs: ['queue', 'history'], spools: ['spools', 'load-requests'], 'load-requests': ['load-requests', 'spools', 'queue'], 'nozzle-requests': ['nozzle-requests', 'queue'],
-  printers: ['printers', 'queue', 'nozzle-requests'], setup: ['printers'], grants: ['grants', 'printers'], ha: ['grants'] };
+  printers: ['printers', 'queue', 'nozzle-requests'], setup: ['printers'], grants: ['grants', 'printers'], peers: ['peers', 'grants', 'printers'], ha: ['grants'] };
 let user = '';
 const seen = new Set(), pending = new Set(), served = new Set(), hot = new Map();  // network answered / fetching / read stale this route / fresh answer waiting
 const key = (p) => `dw1:${user}:${p}`;
@@ -209,6 +209,9 @@ export const api = {
   grants: () => get('api/grants'),
   addGrant: (g) => post('api/grants', g),
   deleteGrant: (id) => del('api/grants/' + q(id)),
+  peers: () => get('api/peers'),
+  addPeer: (name) => post('api/peers', { name }),
+  deletePeer: (id) => del('api/peers/' + q(id)),
   createSwitch: (user_id, printer) => post('api/ha/switches', { user_id, printer }),
   haUsers: () => get('api/ha/users'),
   haEntities: (domains) => get('api/ha/entities?domains=' + q(domains.join(','))),

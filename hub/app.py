@@ -32,11 +32,13 @@ from httplen import content_length
 import nozzles
 import printer_state
 import progress
+import shared_queue
 import slice_settings
 from gcode_guard import file_nozzle
 from ha import HAError, HAUnavailable
 from queue_access import Access, Caller, Forbidden, Grants, Unauthorized, caller_from_headers
 from queue_engine import START_STATUS_AGE, WAITING, NotFound, Queue, QueueError
+from queue_peers import Peers
 from queue_registry import Registry, check_nozzles, write_json
 from integration import JPEG_PRODUCTS, Integration
 from notify import Notifier
@@ -200,6 +202,7 @@ class App:
         self.loads = filament.LoadRequests(data_dir)
         self.nozzle_requests = nozzles.NozzleRequests(data_dir)
         self.grants = Grants(self.registry, data_dir, self._grant_state, clock)
+        self.peers = Peers(data_dir, clock)
         self.access = Access(self.registry, self.grants, self.get_user)
         self.queue = Queue(self.registry, data_dir, self.state, self._call_service, self.get_trays, clock=clock,
                            job_allowed=self.access.job_allowed, dry=Drying(self), send_print=self.send_print,
@@ -1790,9 +1793,15 @@ class App:
                for eid, s in self.ha.states().items() if eid.split(".", 1)[0] in domains]
         return sorted(out, key=lambda e: e["entity_id"])
 
+    def user_name(self, user_id):
+        """Display name of an HA user or a peer ("<name> (peer)"); None when unknown."""
+        if user_id.startswith("peer:"):
+            p = self.peers.get(user_id[5:])
+            return p and p["name"] + " (peer)"
+        return (self.get_user(user_id) or {}).get("name") or None
+
     def grant_view(self, g):
-        u = self.get_user(g["user_id"]) or {}
-        return dict(g, user_name=u.get("name") or g["user_id"], active=self.grants.is_active(g))
+        return dict(g, user_name=self.user_name(g["user_id"]) or g["user_id"], active=self.grants.is_active(g))
 
     def get_grants(self, h, m, q, c):
         return [self.grant_view(g) for g in self.access.bind(self.queue, c).grants_list()]
@@ -1800,13 +1809,40 @@ class App:
     def post_grants(self, h, m, q, c):
         from queue_routes import GRANT_FIELDS
         b = h.json()
-        return self.grant_view(self.access.bind(self.queue, c).grants_add(**{k: b[k] for k in GRANT_FIELDS if k in b}))
+        fields = {k: b[k] for k in GRANT_FIELDS if k in b}
+        if str(fields.get("user_id", "")).startswith("peer:") and not self.user_name(fields["user_id"]):
+            raise ValueError("user_id must name an existing peer")
+        return self.grant_view(self.access.bind(self.queue, c).grants_add(**fields))
+
+    def get_peers(self, h, m, q, c):
+        return [{k: p[k] for k in ("peer", "name", "created_at")} for p in self.peers.items]
+
+    def post_peers(self, h, m, q, c):
+        """The pairing code holds the secret and is shown once; the repo is the plates inbox repo."""
+        from plates_inbox import load_options
+        peer = self.peers.add(h.json().get("name"))
+        code = shared_queue.encode_code(load_options(self.data_dir)["repo"], self.host_label(), peer["peer"], peer["secret"])
+        return {"peer": peer["peer"], "name": peer["name"], "code": code}
+
+    def delete_peer(self, h, m, q, c):
+        """A new peer with the same name gets the same id, so the old grants go with it."""
+        self.peers.remove(m.group(1))
+        for g in [g for g in self.grants.items if g["user_id"] == "peer:" + m.group(1)]:
+            self.grants.remove(g["id"])
+        return {"removed": m.group(1)}
+
+    def host_label(self):
+        """How the other install names this one: the Home Assistant location name."""
+        try:
+            return str(self._cached("location", 3600, lambda: self.ha.command("get_config")).get("location_name") or "")[:40] or "Druckwerk"
+        except Exception:  # noqa: BLE001 - a label is not worth failing the pairing
+            return "Druckwerk"
 
     def create_switch(self, h, m, q, c):
         """An input_boolean for the grant condition, named after the grant's user and printer (needs HA admin, like grants)."""
         b = h.json()
-        user = self.get_user(b.get("user_id") or "")
-        if not user:
+        user = {"name": self.user_name(b.get("user_id") or "")}
+        if not user["name"]:
             raise ValueError("user_id must be an active Home Assistant user")
         printer = self.registry.get(b.get("printer") or "")
         if b.get("printer") != "*" and not printer:
@@ -2042,6 +2078,9 @@ class App:
             ("POST", r"/api/tools/([a-z_]+)", self.post_operation(actions.run_tool)),
             ("GET", r"/api/grants", w(self.get_grants)),
             ("POST", r"/api/grants", w(self.post_grants)),
+            ("GET", r"/api/peers", w(self.get_peers, "ha_admin")),
+            ("POST", r"/api/peers", w(self.post_peers, "ha_admin")),
+            ("DELETE", r"/api/peers/([a-z0-9-]{1,32})", w(self.delete_peer, "ha_admin")),
             # The bridge's own page and API (account login), for HA admins only.
             ("GET", r"/api/bridge/(.*)", self.bridge_route),
             ("POST", r"/api/bridge/(.*)", self.bridge_route),
