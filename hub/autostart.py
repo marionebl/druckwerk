@@ -19,6 +19,7 @@ from queue_engine import START_STATUS_AGE, STARTABLE
 
 IMAGE_KEEP = 20  # plate check frames kept per printer
 FRAME_TIMEOUT = 120  # minting plus the first keyframe can take a minute
+REREAD_EVERY = 600  # seconds between tray re-reads per printer; a read moves the AMS
 LIGHT_SETTLE = 3  # seconds for the camera's exposure after the chamber light comes on
 BED_NAMES = {"cool_plate": "Cool Plate", "eng_plate": "Engineering Plate", "hot_plate": "High Temp Plate",
              "textured_plate": "Textured PEI Plate", "supertack_plate": "Supertack Plate"}
@@ -54,6 +55,7 @@ class AutoStart:
         self.app = app
         self.running = set()  # serials with a check under way; a check takes up to two minutes
         self.lock = threading.Lock()
+        self.reread_at = {}  # serial -> time of the last tray re-read
 
     def tick(self):
         """From the app's ticker: start a check thread for each printer whose first job may start by itself."""
@@ -138,7 +140,7 @@ class AutoStart:
         path = os.path.join(app.share, job["file"])
         need = job.get("filaments") or self.file_filaments(path)
         if need and not q._filaments_fit(dict(job, filaments=need), serial):
-            return "the loaded filament does not match the job"
+            return "the loaded filament does not match the job" + (" (re-reading the empty AMS slots)" if self.reread(serial) else "")
         need, have = job.get("nozzle"), q.get_nozzle(serial)
         if need and have and float(need) != float(have):
             return "the job needs a %s mm nozzle; the printer has %s mm" % (need, have)
@@ -147,6 +149,23 @@ class AutoStart:
         if want and plate and want != plate:
             return "the job is sliced for the %s; the printer has the %s" % (want, plate)
         return None
+
+    def reread(self, serial):
+        """Ask the AMS to read the slots that report no spool: after a drying they can stay empty until read again."""
+        now = self.app.clock()
+        if now - self.reread_at.get(serial, -REREAD_EVERY) < REREAD_EVERY:
+            return False
+        self.reread_at[serial] = now
+        slots = [(u["unit"], t["slot"]) for u in self.app.ams(serial) if u["unit"] < 8 for t in u["trays"]
+                 if not t.get("type") and t.get("slot") is not None]
+        for unit, slot in slots:
+            try:
+                self.app.bridge_ok("POST", "/api/rfid/" + serial, {"ams_id": unit, "slot_id": slot}, timeout=60)
+            except Exception as e:  # noqa: BLE001 - the next check tries again
+                log("%s: re-read AMS %s slot %s: %s" % (serial, unit, slot, e))
+        if slots:
+            log("%s: re-read %d empty AMS slots" % (serial, len(slots)))
+        return bool(slots)
 
     @staticmethod
     def file_filaments(path):
