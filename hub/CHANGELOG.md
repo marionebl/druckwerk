@@ -1,8 +1,13 @@
 # Changelog
 
-## 3.48.0 (unreleased)
+## 3.49.0 (unreleased)
 
 - Cancel of a started job (`starting` or `printing`) now stops the print on the printer through the new bridge route `POST /api/stop/<serial>`, then ends the job as `cancelled`. Before, Druckwerk refused with "a started job runs on the printer; stop it there", and Home Assistant has no stop button for the H2S. The UI asks for a confirmation first. When the bridge refuses the stop, the job stays.
+
+## 3.48.0 (unreleased)
+
+- Auto-start plate check: only an object of print size (a print, a part, a tool, a scraper, a tangle of filament, a blob about fingertip size or larger) counts. Dust, specks, crumbs, thin strings and residue no longer stop a print, and a blurred edge alone is no reason for "unsure".
+- Auto-start checks the printer conditions again after the plate check. When the printer changed during the check (status too old, busy), the job waits and tries again instead of stopping until a person acts.
 
 ## 3.47.0 (unreleased)
 

@@ -202,3 +202,19 @@ def test_empty_trays_are_re_read_at_most_every_10_minutes(hub):
     hub.now += 2
     run(hub)
     assert len([p for p, b in FakeBridge.log if p == "/api/rfid/" + SERIAL]) == 4
+
+
+def test_a_printer_that_changes_during_the_check_waits_instead_of_holding(hub):
+    model_says(hub, "empty")
+    real = hub.ha.call_service
+
+    def slow(domain, service, data, response=False):
+        if domain == "ai_task":
+            hub.set_print(gcode_state="RUNNING")  # a person started a print while the check ran
+        return real(domain, service, data, response)
+    hub.ha.call_service = slow
+    job = armed_job(hub)
+    run(hub)
+    j = job_now(hub, job["id"])
+    assert hub.sent() == [] and j["state"] == "queued" and not j.get("auto_hold"), (len(hub.sent()), j["state"], j.get("auto_hold"))
+    assert j["auto_wait"].startswith("the printer is not ready")
