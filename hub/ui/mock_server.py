@@ -100,7 +100,7 @@ def drying_out(s):
 def job(id_, file, target, owner, state, model="", **kw):
     j = {"id": id_, "kind": "print", "name": file.replace(".gcode.3mf", ""), "file": file, "source": file.replace(".gcode.3mf", ""), "target": target, "model": model,
          "filaments": [{"type": "PLA", "colour": "F2F2F2"}], "options": {"timelapse": False, "bed_leveling": True, "use_ams": True, "flow_cali": True, "vibration_cali": True,
-                                        "layer_inspect": False, "nozzle_offset_cali": False, "bed_type": "auto", "ext_change_assist": False},
+                                        "layer_inspect": False, "nozzle_offset_cali": False, "bed_type": "auto", "ext_change_assist": False, "quiet": False},
          "state": state, "error": None, "created_at": NOW() - 3600 * kw.pop("age", 2), "owner_user_id": owner, "owner_name": USERS[owner],
          "plate_png": f"api/queue/{id_}/plate.png"}
     j.update(kw)
@@ -157,7 +157,7 @@ def slice_of(quality, seconds, grams, model):
 
 SLICE_JOB = "d00000000001"  # a slice the slicer still keeps; the other jobs' slices are gone
 JOBS[1].update(slice_job=SLICE_JOB, slice=slice_of("better", 2520, 12.5, "cable_clip_set.stl"), print_seconds=2520,
-               options=dict(JOBS[1]["options"], timelapse=True, flow_cali="auto"))
+               options=dict(JOBS[1]["options"], timelapse=True, quiet=True, flow_cali="auto"))
 JOBS[0].update(slice=slice_of("good", 6200, 38.2, "gridfinity_bin_4x2.stl"), print_seconds=6200)
 
 

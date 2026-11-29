@@ -244,6 +244,18 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(self.s.json("POST", "/api/light/NOPE", {"on": True})[0], 404)
         self.assertEqual(len(self.s.daemon(self.s.base, "/commands")), 3)  # rejected requests sent nothing
 
+    def test_05e_speed_command(self):
+        before = len(self.s.daemon(self.s.base, "/commands"))
+        for level, param in (("silent", "1"), ("standard", "2"), ("sport", "3"), ("ludicrous", "4")):
+            self.assertEqual(self.s.json("POST", "/api/speed/SERIAL001", {"level": level})[0], 200)
+            cmds = self.s.daemon(self.s.base, "/commands")
+            self.assertEqual(cmds[-1], {"print": {"command": "print_speed", "sequence_id": "0", "param": param}})
+        self.assertEqual(self.s.json("POST", "/api/speed/SERIAL001", {"level": "fast"})[0], 400)
+        self.assertEqual(self.s.json("POST", "/api/speed/SERIAL001", {"level": 1})[0], 400)
+        self.assertEqual(self.s.json("POST", "/api/speed/SERIAL001", {})[0], 400)
+        self.assertEqual(self.s.json("POST", "/api/speed/NOPE", {"level": "silent"})[0], 404)
+        self.assertEqual(len(self.s.daemon(self.s.base, "/commands")), before + 4)  # rejected requests sent nothing
+
     def test_05d_pause_command(self):
         before = len(self.s.daemon(self.s.base, "/commands"))
         st, _ = self.s.json("POST", "/api/pause/SERIAL001", {})

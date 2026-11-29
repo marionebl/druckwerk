@@ -26,6 +26,10 @@ class Fake:
         if domain == "homeassistant":
             self.states[data["entity_id"]] = "on" if service == "turn_on" else "off"
 
+    def set_speed(self, serial, level):
+        self.calls.append(("speed", serial, level))
+        if "speed" in self.fail:
+            raise RuntimeError("bridge down")
 
     def send_print(self, data):
         self.calls.append(("druckwerk", "print_file", data))
@@ -49,4 +53,5 @@ def make(tmp_path, fake):
     fake.states["automation.snap"] = "on"
     q = Queue(reg, str(tmp_path), fake.get_state, fake.call_service,
               lambda s: fake.trays.get(s, []), clock=lambda: fake.now, send_print=fake.send_print)
+    q.set_speed = fake.set_speed
     return q

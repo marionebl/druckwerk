@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.45.0 (unreleased)
+
+- New print option "Quiet mode" (`quiet`): the job runs at the printer's silent speed level (half speed, lower acceleration, about twice the print time). The app sets the level once the print has really started, because the start G-code resets it; a failed call is retried 3 times.
+- Bridge: `POST /api/speed/<serial>` with `{"level": "silent"|"standard"|"sport"|"ludicrous"}`.
+
 ## 3.44.0 (unreleased)
 
 - Auto-start: when the plate check finds the plate taken or is unsure, the job no longer stops for good. Auto-start checks the plate again every 5 minutes and starts the job once a check finds it empty. The admins get one notification for the hold, not one per check.

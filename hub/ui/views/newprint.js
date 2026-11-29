@@ -45,7 +45,7 @@ export async function mount(ctx, root) {
   // tray: "unit:slot" of a loaded AMS tray; spool: id of a library spool. At most one of them is set.
   // objects: the plate (see plate.js); sel: ids of the selected ones; variants: the slices of the last run; want: the variants to slice.
   const S = { objects: [], sel: new Set(), loading: [], machine: null, machineModel: null, autoOrient: true, want: wanted(), target: null, tray: null, spool: null, bed: BEDS[0], variants: null, pick: null,
-    options: { timelapse: false, bed_leveling: true, use_ams: true, flow_cali: true, vibration_cali: true, layer_inspect: false, nozzle_offset_cali: false, bed_type: 'auto', ext_change_assist: false },
+    options: { timelapse: false, bed_leveling: true, use_ams: true, flow_cali: true, vibration_cali: true, layer_inspect: false, nozzle_offset_cali: false, bed_type: 'auto', ext_change_assist: false, quiet: false },
     name: '', busy: false, engine: null, filName: null, filKey: null };
   let seq = 0;
   const box = h('div', { class: 'stack' });
@@ -370,7 +370,8 @@ export async function mount(ctx, root) {
         oninput: (e) => (S.name = e.target.value) }), 'Shown in the queue and on the phone. Optional.'),
       h('div', { class: 'form two' },
         opt('timelapse', 'Timelapse', 'Record a video of the print'),
-        opt('use_ams', 'Use AMS', 'Feed filament from the AMS')),
+        opt('use_ams', 'Use AMS', 'Feed filament from the AMS'),
+        opt('quiet', 'Quiet mode', 'Silent speed level: half speed, about twice the print time')),
       advanced,
       btn([icon('plus', 18), `Add ${QUALITIES.find((x) => x[0] === S.pick)[1]} to queue`], async () => {
         const any = S.target.startsWith('any:');
