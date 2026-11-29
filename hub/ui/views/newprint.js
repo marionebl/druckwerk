@@ -52,7 +52,7 @@ export async function mount(ctx, root) {
   const view = plateView({ onPick: (id, add) => select(id, add) });
   root.append(h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'New print'), h('div', { class: 'sub' }, 'Upload, compare three slices, then queue'))), box);
 
-  const models = [...new Set(printers.map((p) => p.model))];
+  let models = [...new Set(printers.map((p) => p.model))];
   const refPrinter = () => {
     if (!S.target) return null;
     if (S.target.startsWith('any:')) { const m = S.target.slice(4); return printers.find((p) => p.model === m && p.online) || printers.find((p) => p.model === m); }
@@ -424,6 +424,20 @@ export async function mount(ctx, root) {
     else api.jobModel(rs.slice_job).then((blob) => addFiles([new File([blob], rs.model || 'model.stl')], { orient: false }).then(loadMachine),
       () => toast('The model is no longer stored. Choose it again.', 'error'));
   }
+  // The first printer list may be the cached one, or from a moment the status was unknown (no AMS then). The shell does not
+  // redraw this page (the plate would go), so the page takes newer printer data in place, also every 30 s.
+  async function refreshPrinters() {
+    if (!box.isConnected) { removeEventListener('druckwerk:fresh', refreshPrinters); clearInterval(poll); return; }
+    let next;
+    try { next = await api.printers(); } catch { return; }
+    if (!Array.isArray(next) || JSON.stringify(next) === JSON.stringify(printers)) return;
+    printers.splice(0, printers.length, ...next);
+    everyPrinter.splice(0, everyPrinter.length, ...next, ...shared);
+    models = [...new Set(printers.map((p) => p.model))];
+    draw();
+  }
+  addEventListener('druckwerk:fresh', refreshPrinters);
+  const poll = setInterval(refreshPrinters, 30000);
   startEngine();
   draw();
   loadMachine();
