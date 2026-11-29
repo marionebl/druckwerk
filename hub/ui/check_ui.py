@@ -629,6 +629,7 @@ def check_cache(page, base, ident):
           return [had, localStorage.getItem(key)];
         }""", user)
         assert gone == [True, None], f"a spool change drops the cached list: {gone}"
+    check_newprint_fresh_ams(page, base, ident, user)
     # no usable storage at all
     p2 = page.context.new_page()
     errs = []
@@ -640,6 +641,30 @@ def check_cache(page, base, ident):
     p2.wait_for_selector(".pcard", timeout=8000)
     assert not errs, f"no storage: {errs}"
     p2.close()
+
+
+def check_newprint_fresh_ams(page, base, ident, user):
+    """New print first draws from a cached printer list that has no AMS (the status was unknown then). Once the fresh
+    answer is in, the printer shows its AMS trays, and the model on the plate stays."""
+    stub_engine(page)
+    fresh(page, f"{base}/?as={ident}#/printers")
+    page.wait_for_selector(".pcard", timeout=8000)
+    page.wait_for_timeout(500)  # the network answer is cached
+    page.evaluate("""(u) => {
+      const k = 'dw1:' + u + ':api/printers', v = JSON.parse(localStorage.getItem(k));
+      localStorage.setItem(k, JSON.stringify(v.map((p) => ({ ...p, ams: [] }))));
+    }""", user)
+    page.evaluate("fetch('api/_mock/slow?path=api/printers&s=3')")
+    fresh(page, f"{base}/?as={ident}#/new")
+    page.wait_for_selector(".drop", timeout=4000)
+    page.set_input_files("input[type=file]", files=[MODEL])
+    page.wait_for_selector(".pobj", timeout=4000)
+    page.wait_for_selector("main:not(.stale)", timeout=8000)  # buttons act only once the fresh answer is in
+    page.evaluate("fetch('api/_mock/slow')")
+    page.get_by_role("button", name="Workshop H2S").click()
+    page.wait_for_selector("#fil-ams .chip, #fil-note", timeout=4000)
+    note = page.locator("#fil-note").text_content() if page.locator("#fil-note").count() else ""
+    assert page.locator("#fil-ams .chip").count() > 0 and page.locator(".pobj").count() == 1, f"fresh AMS trays, the model stays (note: {note!r})"
 
 
 def check_loading(page, go):
