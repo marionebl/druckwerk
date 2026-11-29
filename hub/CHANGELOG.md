@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.44.1 (unreleased)
+
+- Printers page: a shared printers answer that is not a list (cut by a reload) no longer hides the local printer cards.
+
 ## 3.44.0 (unreleased)
 
 - Auto-start: when the plate check finds the plate taken or is unsure, the job no longer stops for good. Auto-start checks the plate again every 5 minutes and starts the job once a check finds it empty. The admins get one notification for the hold, not one per check.
