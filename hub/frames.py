@@ -7,6 +7,7 @@ import os
 import sys
 import threading
 
+import history
 from queue_registry import write_json
 
 ACTIVE = ("running", "pause", "prepare")
@@ -125,14 +126,16 @@ class Frames:
         os.makedirs(self.dir, exist_ok=True)
         write_json(os.path.join(self.dir, "index.json"), self.index)
 
-    def match(self, serial, start, end):
-        """The newest frame of `serial` taken from `start` to SLACK after `end` (now while it runs), or None."""
+    def match(self, serial, start, end, names=()):
+        """The newest frame of `serial` taken from `start` to SLACK after `end` (end None: it still runs), or None.
+        A frame of a print with one of `names` wins: a next print can start within the slack."""
         lo = start if start is not None else end
         if lo is None:
             return None
         hi = (end if end is not None else self.app.clock()) + SLACK
         with self.lock:
             hits = [e for e in self.index if e["serial"] == serial and lo <= e["last"] <= hi]
+        hits = [e for e in hits if history.key(e["task"]) in names] or hits
         return max(hits, key=lambda e: e["last"]) if hits else None
 
     def path(self, entry):

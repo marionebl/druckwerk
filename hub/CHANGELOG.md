@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.42.0 (unreleased)
+
+- History: a running print shows as "Printing" (cloud status 4) and has no end time; the cloud sends an end time 18 s after the start while it runs. The running print now gets its camera frame.
+- A finished print's frame window ends at the later of the cloud's end time and start plus print time (the cloud's end time was 22 min early once). A frame of a print with the item's name wins over a next print's frame.
+
 ## 3.41.0 (unreleased)
 
 - Queue job page: the 3D preview reads the G-code from the job's own file. Jobs from the plates inbox or the share, which have no slicer job, now show it too. The card shows a loading note at once, so the page does not move.
