@@ -206,7 +206,7 @@ class App:
                            get_nozzle=self.installed_diameter, get_requests=self.job_requests,
                            get_start_state=lambda e: self.state(e, START_STATUS_AGE),
                            on_drop=self.drop_job_files, has_file=lambda j: os.path.isfile(self.share_path(j)),
-                           busy_until=self.busy_until)
+                           busy_until=self.busy_until, set_speed=self.set_speed)
         self.plates_inbox = None  # set by hub.py when the app has a plates token
         self.media_roots = list(MEDIA_ROOTS)
         self.media_dir = MEDIA_DIR
@@ -1504,6 +1504,9 @@ class App:
                     self.queue.jobs.remove(job)
                 self.queue._save()
             raise
+
+    def set_speed(self, serial, level):
+        self.bridge_ok("POST", "/api/speed/" + serial, {"level": level}, timeout=60)
 
     def post_printer_light(self, h, m, q, c):
         serial = m.group(1)

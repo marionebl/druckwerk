@@ -982,6 +982,20 @@ def post_pause(h, m, body):
     send_command(h, acc, serial, [{"print": {"command": "pause", "sequence_id": "0", "param": ""}}])
 
 
+# print_speed params of the vendor slicer and the vendor HA integration.
+SPEED_LEVELS = {"silent": "1", "standard": "2", "sport": "3", "ludicrous": "4"}
+
+
+def post_speed(h, m, body):
+    serial, acc = m.group(1), owner(m.group(1))
+    if not acc:
+        return h.send(404, {"error": "unknown printer"})
+    level = body.get("level") if isinstance(body, dict) else None
+    if not isinstance(level, str) or level not in SPEED_LEVELS:
+        return h.send(400, {"error": "Body must be {\"level\": \"%s\"}." % "|".join(SPEED_LEVELS)})
+    send_command(h, acc, serial, [{"print": {"command": "print_speed", "sequence_id": "0", "param": SPEED_LEVELS[level]}}])
+
+
 # AMS drying. Payloads: the vendor slicer's DevDryer::CtrlStartDrying / CtrlStopDrying (DevDryer.cpp). Unit type, status,
 # ranges and the support flag: DevFilaSystem.cpp (info bits 0-3 type, 4-7 status), DevDryer.cpp (temperature ranges per type),
 # DeviceManager.cpp (fun2 bit 5 is_support_remote_dry), AMSDryControl.cpp (1 to 72 hours).
@@ -1191,6 +1205,7 @@ ROUTES = [
     ("POST", r"/api/light/" + SER, post_light, MAX_SMALL_BODY),
     ("POST", r"/api/rfid/" + SER, post_rfid, MAX_SMALL_BODY),
     ("POST", r"/api/pause/" + SER, post_pause, MAX_SMALL_BODY),
+    ("POST", r"/api/speed/" + SER, post_speed, MAX_SMALL_BODY),
     ("POST", r"/api/ams/" + SER + r"/drying", post_drying, MAX_SMALL_BODY),
     ("POST", r"/api/ams/" + SER + r"/drying/stop", post_drying_stop, MAX_SMALL_BODY),
 ]

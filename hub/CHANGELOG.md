@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.44.0 (unreleased)
+
+- New print option "Quiet mode" (`quiet`): the job runs at the printer's silent speed level (half speed, lower acceleration, about twice the print time). The app sets the level once the print has really started, because the start G-code resets it; a failed call is retried 3 times.
+- Bridge: `POST /api/speed/<serial>` with `{"level": "silent"|"standard"|"sport"|"ludicrous"}`.
+
 ## 3.42.0 (unreleased)
 
 - History: a running print shows as "Printing" (cloud status 4) and has no end time; the cloud sends an end time 18 s after the start while it runs. The running print now gets its camera frame.
