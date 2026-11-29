@@ -160,6 +160,11 @@ export const api = {
   // queue
   queue: () => get('api/queue'),
   jobAction: (id, action, body) => post(`api/queue/${q(id)}/${action}`, body),
+  queueGcode: async (id) => {
+    const r = await fetch(`api/queue/${q(id)}/gcode`);
+    if (!r.ok) throw new ApiError(r.status, 'No G-code preview');
+    return r.text();
+  },
   // slicing happens in the browser: one uploaded job per slice, the G-code goes up after it
   upload: async (file) => {
     let job = await part('POST', `api/jobs?name=${q(file.name)}&total=${file.size}`, file.slice(0, PART));

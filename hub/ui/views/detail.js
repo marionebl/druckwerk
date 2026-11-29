@@ -43,12 +43,14 @@ export function plateImage(...srcs) {
   return thumb(srcs, 'detail-img', { loading: 'eager' });
 }
 
-// The 3D preview needs the sliced file, which the slicer keeps only for its newest jobs; without it nothing is added.
-export function previewCard(sliceJob) {
-  if (!sliceJob) return null;
-  const box = h('section', { class: 'card stack', style: 'gap:10px', hidden: true }, h('h2', { style: 'margin:0' }, '3D preview'));
+// The 3D preview of a queue job's own file. The card shows at once with a note, so the page does not move when the G-code arrives.
+export function previewCard(jobId) {
+  if (!jobId) return null;
+  const note = h('p', { class: 'muted', style: 'margin:0' }, 'Loading the 3D preview…');
+  const box = h('section', { class: 'card stack', style: 'gap:10px' }, h('h2', { style: 'margin:0' }, '3D preview'), note);
   const prev = gcodePreview();
-  api.gcode(sliceJob).then((t) => { box.hidden = false; box.append(prev); return prev.load(t); }).catch(() => box.remove());
+  api.queueGcode(jobId).then((t) => { note.remove(); box.append(prev); return prev.load(t); })
+    .catch((e) => { note.textContent = 'The 3D preview could not be loaded: ' + e.message; });
   return box;
 }
 

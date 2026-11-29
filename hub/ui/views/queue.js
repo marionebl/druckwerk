@@ -118,7 +118,7 @@ async function detailView(ctx, root, id) {
         editable ? D.card('Change this job', h('div', { class: 'form' }, field('Name', name), admin && field('Target printer', target)), opts.node, h('div', null, save)) : optCard,
         waiting && j.kind !== 'dry' && changesCard(j, admin, own),
         start && D.card('Starting the print', stepsView(start)),
-        sliceCard, D.previewCard(source && j.slice_job)],
+        sliceCard, D.previewCard(j.kind !== 'dry' && j.file && j.id)],
       actions: [
         source && btn('Reslice', () => D.reslice(ctx, j, source), 'primary'),
         j.state === 'pending_approval' && admin && btn('Approve', act('approve', 'Approved'), 'primary'),

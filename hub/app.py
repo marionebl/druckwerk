@@ -1156,7 +1156,18 @@ class App:
     def get_history_gcode(self, h, m, q, c):
         """The first plate's G-code out of the sliced file, for the 3D preview."""
         it = self.history_item(c, unquote(m.group(1)))
-        path = (self.history_files(it).get("sliced") or ("",))[0]
+        self.send_gcode(h, (self.history_files(it).get("sliced") or ("",))[0])
+
+    def get_queue_gcode(self, h, m, q, c):
+        """The G-code of a queue job's own file: jobs from the plates inbox or the share have no slicer job to read it from."""
+        jid = m.group(1)
+        snap = self.access.bind(self.queue, c).snapshot()
+        job = next((j for j in snap["jobs"] + snap["history"] if j["id"] == jid), None)
+        if not job or not job.get("file"):
+            raise NotFound("no such job")
+        self.send_gcode(h, os.path.join(self.share, os.path.basename(job["file"])))
+
+    def send_gcode(self, h, path):
         try:
             with zipfile.ZipFile(path) as z:
                 names = sorted(n for n in z.namelist() if SLICED.fullmatch(n))
@@ -1974,6 +1985,7 @@ class App:
             ("GET", r"/api/printers/([^/]+)/camera", lambda h, m, q: self.get_camera(h, m, q, self.caller(h))),
             ("GET", r"/api/printers/([^/]+)/cover", lambda h, m, q: self.get_cover(h, m, q, self.caller(h))),
             ("GET", r"/api/queue/" + JOB_ID + r"/plate\.png", lambda h, m, q: self.get_plate(h, m, q, self.caller(h))),
+            ("GET", r"/api/queue/" + JOB_ID + r"/gcode", w(self.get_queue_gcode)),
             ("POST", r"/api/queue", w(self.post_queue)),
             ("POST", r"/api/printers/([^/]+)/drying", w(self.post_drying)),
             ("POST", r"/api/printers/([^/]+)/drying/stop", w(self.post_drying_stop)),

@@ -765,6 +765,8 @@ class H(BaseHTTPRequestHandler):
         r = re.fullmatch(r"api/queue/([0-9a-f]{12})/plate\.png", path)
         if r:
             return svg(plate_svg(r.group(1)))
+        if re.fullmatch(r"api/queue/([0-9a-f]{12})/gcode", path) and m == "GET":
+            return (200, gcode().encode(), "text/plain")
         r = re.fullmatch(r"api/queue/([0-9a-f]{12})/auto-start", path)
         if r and m == "POST":
             if not admin:

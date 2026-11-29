@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.41.0 (unreleased)
+
+- Queue job page: the 3D preview reads the G-code from the job's own file. Jobs from the plates inbox or the share, which have no slicer job, now show it too. The card shows a loading note at once, so the page does not move.
+
 ## 3.40.0 (unreleased)
 
 - History: each print keeps the camera's last frame from before or at its end. While a printer prints, the app keeps one still a minute from the open stream and takes one more when the print ends (kept in `data/frames`, 300 prints).
