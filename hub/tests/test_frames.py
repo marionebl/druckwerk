@@ -99,3 +99,14 @@ def test_the_frame_of_a_print_with_the_items_name_wins(hub):
     FakeBridge.tasks = {SERIAL: [task(1, "cube", 990, seconds=500), dict(task(2, "vase", 1540), status="running", ended_at=None)]}
     by = items(hub)
     assert by[1]["frame_url"].endswith("?v=1500") and by[2]["frame_url"].endswith("?v=1561")
+
+
+def test_stills_go_on_while_the_bridge_has_no_status_for_up_to_30_minutes(hub):
+    hub.setup_printers()
+    tick(hub)
+    FakeBridge.status_fail.add(SERIAL)  # live 2026-11-29: status timed out for an hour while the H2S printed
+    while hub.now < 3400:  # the last view is from 1000: stills until 2800, then none
+        hub.now += 60
+        tick(hub)
+    index = json.load(open(os.path.join(hub.app.data_dir, "frames", "index.json")))
+    assert [(e["first"], e["last"]) for e in index] == [(1000, 2800)]

@@ -1,8 +1,12 @@
 # Changelog
 
-## 3.46.0 (unreleased)
+## 3.47.0 (unreleased)
 
 - Shared queue: log in with GitHub (device flow) instead of creating and pasting tokens. The Access page has a GitHub card and guided host steps: create the repo, install the app on it, pick it. Adding a peer can invite their GitHub user to the repo. A peer connects with the pairing code alone and the install accepts the invitation. Tokens and the `plates_token` option still work and win on the host.
+
+## 3.46.0 (unreleased)
+
+- History frames: while the bridge has no status for a printer, the app keeps taking stills with the printer's last known status for up to 30 min (before: 10 min). On 2026-11-29 the H2S status timed out for an hour during a print, and the print got no end frame.
 
 ## 3.45.2 (unreleased)
 
