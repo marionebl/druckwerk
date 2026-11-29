@@ -152,3 +152,20 @@ def test_only_an_admin_turns_it_on_and_only_for_waiting_jobs(hub):
     assert hub.req("POST", "/api/queue/%s/auto-start" % job["id"], {"on": "yes"}, user=ADMIN)[0] == 400
     off = hub.req("POST", "/api/queue/%s/auto-start" % job["id"], {"on": False}, user=ADMIN)[1]
     assert off["auto_start"] is False
+
+
+def test_empty_trays_are_re_read_at_most_every_10_minutes(hub):
+    model_says(hub, "empty")
+    job = armed_job(hub, file="e")
+    hub.set_print(ams={"ams": [{"id": "0", "tray": [{"id": "0", "state": 0}, {"id": "1", "state": 0}]}]})
+    run(hub)
+    reads = [b for p, b in FakeBridge.log if p == "/api/rfid/" + SERIAL]
+    assert reads == [{"ams_id": 0, "slot_id": 0}, {"ams_id": 0, "slot_id": 1}]
+    assert job_now(hub, job["id"])["auto_wait"].endswith("(re-reading the empty AMS slots)")
+    run(hub)
+    hub.now += 599
+    run(hub)
+    assert len([p for p, b in FakeBridge.log if p == "/api/rfid/" + SERIAL]) == 2
+    hub.now += 2
+    run(hub)
+    assert len([p for p, b in FakeBridge.log if p == "/api/rfid/" + SERIAL]) == 4

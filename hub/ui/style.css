@@ -220,6 +220,7 @@ dialog.modal > .body { padding: 8px 20px 20px; display: grid; gap: 14px; }
 .job .acts { grid-column: 1 / -1; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding-top: 4px; }
 .job .acts .check-inline { margin-left: auto; cursor: pointer; }
 .job .auto-tag { border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; font-size: 12px; }
+.expected { font-size: 13px; overflow-wrap: anywhere; }
 .job .auto-hold { color: var(--warn); overflow-wrap: anywhere; }
 .job .auto-wait { color: var(--muted); overflow-wrap: anywhere; }
 .job .pos { width: 26px; text-align: center; color: var(--muted); font-weight: 650; font-variant-numeric: tabular-nums; }

@@ -1,11 +1,12 @@
 // Printer grid and printer detail.
 import { api } from '../api.js';
-import { h, clear, icon, ring, btn, empty, dur, clock, attempt, pill, modal, field, toast } from '../util.js';
+import { h, clear, icon, ring, btn, empty, dur, clock, attempt, pill, modal, field, toast, staleNote } from '../util.js';
 import { nozzleName } from './nozzlerow.js';
 import { statusPill, isPrinting, hmsBanners, amsBlock, temps, timeLeft, finishAt } from './common.js';
 import { stepsView, watchStart } from './progress.js';
 import { gcodePreview } from './preview.js';
 import { entry } from './history.js';
+import { jobRow, startLines } from './jobrow.js';
 
 export async function mount(ctx, root, [serial]) {
   if (!ctx.me.setup_done && !ctx.isAdmin()) {
@@ -259,22 +260,23 @@ async function detail(ctx, root, serial) {
     if (p) model.sync(p, hist);
   });
   let camUrl = '', camOnline, last = '';
-  ctx.every(5000, async () => {
+  const poll = async () => {
     let ps, queue;
     try { [ps, queue] = await Promise.all([api.printers(), api.queue()]); } catch (e) { if (!last) clear(body, empty(e.message)); return; }
     p = ps.find((x) => x.serial === serial);
     if (!p) { clear(body, empty('This printer was not found, or you have no access to it.')); return; }
     model.sync(p, hist);
-    const sig = JSON.stringify([p, queue.jobs]);
+    const sig = JSON.stringify([p, queue.jobs, ps.map((x) => [x.serial, x.name, x.model, x.nozzle?.diameter])]);
     if (sig === last) return;
     last = sig;
     if (p.camera_url !== camUrl || p.online !== camOnline || !p.online) { camUrl = p.camera_url; camOnline = p.online; clear(camHost, camera(p, true)); }
     const mine = queue.jobs.filter((j) => j.printer === serial || j.target === serial || (j.target === 'any' && j.model === p.model));
     const typing = document.activeElement?.dataset?.focus;  // the redraw replaces the input the person is typing in
-    draw(ctx, body, { camHost, model: model.box, recent }, p, mine, () => { last = ''; });
+    draw(ctx, body, { camHost, model: model.box, recent }, p, mine, () => { last = ''; poll(); }, ps, queue.jobs);
     if (typing) body.querySelector(`[data-focus="${typing}"]`)?.focus();
     if (p.light != null) showLight(p.serial, lightOn(p));  // the camera's switch is drawn once, with the camera
-  });
+  };
+  ctx.every(5000, poll);
 }
 
 // The running print in 3D, from the G-code of its history item (the same file as the History detail's preview).
@@ -380,13 +382,15 @@ function dryCard(ctx, p, u, refresh) {
 }
 
 const plateOk = new Set(); // survives the 5 s redraw
-function startNext(ctx, p, mine, refresh) {
+function startNext(ctx, p, mine, refresh, printers) {
   const next = mine.find((j) => j.state === 'queued');
   if (!next) return null; // nothing to start, so the plate check would only be noise
+  const { lines, toggle, tag } = startLines(next, { ctx, printers, refresh });
+  const when = h('div', { class: 'stack', style: 'gap:4px;margin-bottom:10px' }, lines, toggle, tag);
   if (next.kind === 'dry') {
     const d = next.dry;
     return h('section', { class: 'card' }, h('h2', null, 'Start next job'),
-      h('p', { class: 'muted', style: 'margin-top:0' }, `Next in line: ${next.name} (${next.owner_name})`),
+      h('p', { class: 'muted', style: 'margin-top:0' }, `Next in line: ${next.name} (${next.owner_name})`), when,
       btn([icon('check', 18), 'Start drying'], async () => {
         if (!(await confirmDry(p, null, d, `AMS ${d.ams_id < 128 ? d.ams_id + 1 : 'HT'}`))) return;
         if (await attempt(() => api.startNext(p.serial), 'Drying started')) refresh();
@@ -406,24 +410,23 @@ function startNext(ctx, p, mine, refresh) {
     go.disabled = !sure.checked || isPrinting(p);
   });
   return h('section', { class: 'card' }, h('h2', null, 'Start next print'),
-    h('p', { class: 'muted', style: 'margin-top:0' }, `Next in line: ${next.name || next.source} (${next.owner_name})`),
+    h('p', { class: 'muted', style: 'margin-top:0' }, `Next in line: ${next.name || next.source} (${next.owner_name})`), when,
     h('div', { class: 'form' },
       h('label', { class: 'check' }, sure, h('span', null, h('b', null, 'Plate is clear'), h('br'), h('small', null, 'I removed the last print and the right filament is loaded.'))),
       go, steps,
       isPrinting(p) && h('small', null, 'The printer is busy.')));
 }
 
-function draw(ctx, body, { camHost, model, recent }, p, mine, refresh) {
+function draw(ctx, body, { camHost, model, recent }, p, mine, refresh, printers, jobs) {
+  const waiting = mine.filter((j) => j.state === 'queued');
   const queueCard = h('section', { class: 'card' }, h('div', { class: 'row between' }, h('h2', { style: 'margin:0' }, 'Queue'), h('a', { href: '#/queue' }, 'Open queue')),
-    mine.length ? h('div', { class: 'stack', style: 'margin-top:12px;gap:8px' }, mine.map((j, i) =>
-      h('div', { class: 'row between' }, h('span', null, h('b', null, `${i + 1}. `), j.name || j.source, h('small', null, ' · ' + j.owner_name)),
-        pill(j.state === 'pending_approval' ? 'needs approval' : j.state, j.state === 'pending_approval' ? 'warn' : ['printing', 'drying'].includes(j.state) ? 'ok' : ''))))
+    mine.length ? h('div', { class: 'stack stale-host', style: 'margin-top:12px;gap:8px' }, staleNote(), mine.map((j) => jobRow(j, { ctx, printers, jobs, refresh, group: waiting, idx: waiting.indexOf(j) })))
       : h('p', { class: 'muted' }, 'Nothing waiting.'));
   clear(body,
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, p.name), h('div', { class: 'sub' }, `${p.model} · ${p.serial.slice(0, 4)}…${p.serial.slice(-3)}`)), statusPill(p)),
     h('div', { class: 'stack', style: 'margin-bottom:16px' }, hmsBanners(p.hms)),
     h('div', { class: 'cols' },
-      h('div', { class: 'stack' }, camHost, jobCard(p), model, ctx.canManage(p.serial) && startNext(ctx, p, mine, refresh)),
+      h('div', { class: 'stack' }, camHost, jobCard(p), model, ctx.canManage(p.serial) && startNext(ctx, p, mine, refresh, printers)),
       h('div', { class: 'stack' },
         h('section', { class: 'card' }, h('h2', null, 'Temperatures'), p.online ? temps(p) : h('p', { class: 'muted' }, p.online === null ? 'Connecting to the printer…' : 'No data while offline.'),
           p.nozzle && h('small', { class: 'muted', id: 'nozzle-installed', style: 'display:block;margin-top:8px' }, 'Installed nozzle: ' + nozzleName(p.nozzle)),

@@ -204,7 +204,8 @@ class App:
                            job_allowed=self.access.job_allowed, dry=Drying(self), send_print=self.send_print,
                            get_nozzle=self.installed_diameter, get_requests=self.job_requests,
                            get_start_state=lambda e: self.state(e, START_STATUS_AGE),
-                           on_drop=self.drop_job_files, has_file=lambda j: os.path.isfile(self.share_path(j)))
+                           on_drop=self.drop_job_files, has_file=lambda j: os.path.isfile(self.share_path(j)),
+                           busy_until=self.busy_until)
         self.plates_inbox = None  # set by hub.py when the app has a plates token
         self.media_roots = list(MEDIA_ROOTS)
         self.media_dir = MEDIA_DIR
@@ -545,6 +546,13 @@ class App:
                     value = v[{"status": "status", "stage": "stage", "progress": "progress"}[key]]
                     return None if value is None else str(value)
         return self.ha.state(entity_id)
+
+    def busy_until(self, serial):
+        """End of the print the printer runs now, from its status; None when it runs nothing or cannot say."""
+        v = self.printer_status(serial)
+        if not v or v.get("status") not in ("running", "pause", "prepare") or v.get("remaining_min") is None:
+            return None
+        return self.clock() + v["remaining_min"] * 60
 
     def drying(self, serial, max_age=5):
         """Units with a dryer, from the bridge; None when it cannot say."""

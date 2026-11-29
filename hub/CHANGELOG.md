@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.39.0 (unreleased)
+
+- Every place that shows a queue job (queue list, job page, printer page queue card and "Start next print") uses one row with the same facts, buttons and the auto-start switch for admins.
+- Each queued job shows when it is expected to start: from the end of the printer's current print plus the jobs ahead (`expected_start` in `GET /api/queue` and `druckwerk.get_queue`). Unknown for jobs for any printer and behind a job of unknown length.
+- Auto-start re-reads the empty AMS slots when the loaded filament does not match the job, at most every 10 minutes per printer. After a drying the AMS can report its slots as empty until they are read again.
+
 ## 3.38.0 (unreleased)
 
 - Auto-start for queue jobs (toggle on a waiting job, admins of the printer; `druckwerk.set_auto_start`). The first job of a printer with auto-start on starts by itself when the printer is free.

@@ -71,6 +71,13 @@ def _option(k, v):
     return v
 
 
+def _seconds(job):
+    """How long a job keeps its printer busy, 0 when unknown."""
+    if job.get("kind") == "dry":
+        return (job.get("dry") or {}).get("hours", 0) * 3600
+    return job.get("print_seconds") or 0
+
+
 def _tray_ok(v):
     # Tray "0" is a real slot; only these words mean no filament.
     return v is not None and str(v).strip().lower() not in NOT_A_TRAY
@@ -79,13 +86,15 @@ def _tray_ok(v):
 class Queue:
     def __init__(self, registry, data_dir, get_state, call_service, get_trays=None,
                  clock=time.time, start_timeout=START_TIMEOUT, job_allowed=None, dry=None, send_print=None, get_nozzle=None, get_requests=None,
-                 get_start_state=None, on_drop=None, has_file=None):
+                 get_start_state=None, on_drop=None, has_file=None, busy_until=None):
         self.registry = registry
         self.path = os.path.join(data_dir, "queue.json")
         self.get_state, self.call_service = get_state, call_service
         self.get_start_state = get_start_state or get_state
         # on_drop(job): the job left the history, so its files can go. has_file(job): the job's file still exists.
         self.on_drop, self.has_file = on_drop, has_file
+        # busy_until(serial) -> unix time the printer's current print ends (also one Druckwerk did not start), or None.
+        self.busy_until = busy_until or (lambda serial: None)
         self.send_print = send_print  # send_print(data) sends one file; raises with the refusal text
         self.get_trays = get_trays or (lambda serial: [])
         self.clock, self.start_timeout = clock, start_timeout
@@ -563,9 +572,36 @@ class Queue:
         elif status == "idle":
             self._finish(job, "failed", "printer went idle before finishing")
 
+    def expected_starts(self):
+        """{job id: unix time} for the queued jobs of each printer: one after another from the end of the current job.
+        A job of unknown length ends the estimate for the jobs behind it; jobs for any printer get none."""
+        ends = {}
+        for p in self.registry.all():
+            try:
+                ends[p["serial"]] = self.busy_until(p["serial"])
+            except Exception:  # noqa: BLE001 - an estimate must not break the queue view
+                ends[p["serial"]] = None
+        with self.lock:
+            now, out = self.clock(), {}
+            for serial, end in ends.items():
+                t = max(now, end or now)
+                busy = self._busy(serial)
+                if busy and busy.get("started_at"):
+                    t = max(t, busy["started_at"] + _seconds(busy))
+                for j in self.jobs:
+                    if j["state"] != "queued" or j["target"] != serial:
+                        continue
+                    out[j["id"]] = t
+                    if not _seconds(j):
+                        break
+                    t += _seconds(j)
+            return out
+
     def snapshot(self):
+        starts = self.expected_starts()
         with self.lock:
             # Blocked state travels with the job, so the view needs no second request.
-            return {"jobs": [dict(j, requests=self.get_requests(j["id"])) if j["state"] in WAITING else j for j in self.jobs],
+            return {"jobs": [dict(j, requests=self.get_requests(j["id"]), expected_start=starts.get(j["id"]))
+                             if j["state"] in WAITING else j for j in self.jobs],
                     "history": self.history[-HISTORY:][::-1],
                     "printers": self.registry.all()}
