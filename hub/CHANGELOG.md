@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.46.0 (unreleased)
+
+- History frames: while the bridge has no status for a printer, the app keeps taking stills with the printer's last known status for up to 30 min (before: 10 min). On 2026-11-29 the H2S status timed out for an hour during a print, and the print got no end frame.
+
 ## 3.45.2 (unreleased)
 
 - A list answer cut by a reload or a dropped connection no longer counts as an empty list, and no longer replaces the cached list. Before, the Printers page could show no printers until the next good answer.

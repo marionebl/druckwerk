@@ -16,6 +16,7 @@ GAP = 600  # a print seen again after this long (an app restart) gets no end fra
 SLACK = 120  # the cloud's end time and the app's end frame differ by a tick and the fetch
 KEEP = 300  # prints with a frame kept on disk
 TIMEOUT = 120
+STALE = 1800  # the bridge can lose a printer's status while it prints; its last view still counts this long
 
 
 def log(msg):
@@ -43,12 +44,12 @@ class Frames:
         for p in self.app.registry.all():
             serial = p["serial"]
             try:
-                v = self.app.printer_status(serial)
+                v, age = self.app.status_entry(serial)
             except Exception as e:  # noqa: BLE001 - one printer must not stop the others
                 log("%s: %s" % (serial, e))
                 continue
             status = (v or {}).get("status")
-            if status is None:
+            if status is None or age > STALE:
                 continue
             with self.lock:
                 cur = self.open_entry(serial)
