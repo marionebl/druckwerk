@@ -40,8 +40,7 @@ export function settingsCards(job) {
 }
 
 export function plateImage(...srcs) {
-  const src = srcs.find(Boolean);
-  return thumb(src, 'detail-img', { loading: 'eager' });
+  return thumb(srcs, 'detail-img', { loading: 'eager' });
 }
 
 // The 3D preview needs the sliced file, which the slicer keeps only for its newest jobs; without it nothing is added.

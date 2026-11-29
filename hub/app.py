@@ -26,6 +26,7 @@ from autostart import AutoStart
 import externals
 import files
 import filament
+from frames import Frames
 import history
 from httplen import content_length
 import nozzles
@@ -211,6 +212,7 @@ class App:
         self.media_dir = MEDIA_DIR
         self.sender, self.watchdog, self.notifier, self.integration = Sender(self), Watchdog(self), Notifier(self), Integration(self)
         self.autostart = AutoStart(self)
+        self.frames = Frames(self)
         self.secret = self._load_secret()
         self._auto_at = None
         self._cache = {}
@@ -734,6 +736,7 @@ class App:
         except Exception as e:  # noqa: BLE001
             log("sync: %s" % e)
         self.autostart.tick()
+        self.frames.tick()
 
     def run_ticker(self, stop, every):
         self.try_auto_register()  # at startup, before the first wait
@@ -959,7 +962,19 @@ class App:
         for it in out["items"]:  # the cloud's CDN image would be cross-origin under COEP: the app serves it
             if it.get("cover_url"):
                 it["cover_url"] = "api/history/%s/cover" % it["id"]
+            f = self.item_frame(it)
+            if f:  # the version changes the URL while a print still runs, so the browser may cache it
+                it["frame_url"] = "api/history/%s/frame?v=%d" % (it["id"], int(f["last"]))
         return out
+
+    def item_frame(self, it):
+        return self.frames.match(it["serial"], it.get("started_at"), it.get("ended_at"))
+
+    def get_history_frame(self, h, m, q, c):
+        f = self.item_frame(self.history_item(c, unquote(m.group(1))))
+        if not f or not os.path.isfile(self.frames.path(f)):
+            raise NotFound("no camera frame for this print")
+        h.send_file(self.frames.path(f), "image/jpeg", "private, max-age=86400")
 
     def get_history_cover(self, h, m, q, c):
         url = self.history_item(c, unquote(m.group(1))).get("cover_url")
@@ -1977,6 +1992,7 @@ class App:
             ("GET", r"/api/history/([A-Za-z0-9_-]{1,40})/file", w(self.get_history_file)),
             ("GET", r"/api/history/([A-Za-z0-9_-]{1,40})/gcode", w(self.get_history_gcode)),
             ("GET", r"/api/history/([A-Za-z0-9_-]{1,40})/cover", w(self.get_history_cover)),
+            ("GET", r"/api/history/([A-Za-z0-9_-]{1,40})/frame", w(self.get_history_frame)),
             ("POST", r"/api/history/([A-Za-z0-9_-]{1,40})/queue", w(self.post_history_queue)),
             ("GET", r"/api/spools", w(self.get_spools)),
             ("GET", r"/api/spools/(\d{1,19})/prints", w(self.get_spool_prints)),

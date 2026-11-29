@@ -327,6 +327,8 @@ details.adv .form { margin-top: 12px; }
 .thumb.ph::after, .detail-img.ph::after { content: ''; position: absolute; inset: 28%; border: 2px solid var(--line); border-radius: 6px; }
 .detail-img { border-radius: 10px; border: 1px solid var(--line); aspect-ratio: 1; width: 100%; max-width: 360px; }
 .detail-img img { object-fit: contain; }
+.frame-img { position: relative; overflow: hidden; background: var(--soft); border-radius: 10px; aspect-ratio: 16 / 9; width: 100%; max-width: 640px; }
+.frame-img img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .detail-top { display: grid; gap: var(--gap); grid-template-columns: 1fr; align-items: start; }
 @media (min-width: 720px) { .detail-top { grid-template-columns: 360px 1fr; } }
 /* Time axis: every day is 00:00 to 24:00, so bar lengths compare across days. */

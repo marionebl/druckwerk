@@ -122,10 +122,13 @@ export const empty = (text) => h('div', { class: 'empty' }, text);
 // A list says "Loading…" until its first answer; "No x yet" is only for an empty answer.
 export const loading = (text = 'Loading…') => h('p', { class: 'muted loading', role: 'status' }, h('span', { class: 'spin' }), ' ', text);
 // A fixed-size box with an image. The box never changes size: without a source or when the image fails it shows a placeholder.
+// src may be a list: an image that fails to load gives way to the next one.
 export function thumb(src, cls = 'thumb', props) {
-  const box = h('div', { class: cls + (src ? '' : ' ph') });
-  if (src) box.append(h('img', { alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', ...props, src,
-    onerror: (e) => { e.target.remove(); box.classList.add('ph'); } }));
+  const srcs = [src].flat().filter(Boolean);
+  const box = h('div', { class: cls + (srcs.length ? '' : ' ph') });
+  let i = 0;
+  if (srcs.length) box.append(h('img', { alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', ...props, src: srcs[0],
+    onerror: (e) => { if (++i < srcs.length) e.target.src = srcs[i]; else { e.target.remove(); box.classList.add('ph'); } } }));
   return box;
 }
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.40.0 (unreleased)
+
+- History: each print keeps the camera's last frame from before or at its end. While a printer prints, the app keeps one still a minute from the open stream and takes one more when the print ends (kept in `data/frames`, 300 prints).
+- The frame is the history thumbnail when the print has no plate or cover image. The detail page shows it as the top image then, or in its own "Last camera frame" card.
+
 ## 3.39.0 (unreleased)
 
 - Every place that shows a queue job (queue list, job page, printer page queue card and "Start next print") uses one row with the same facts, buttons and the auto-start switch for admins.
