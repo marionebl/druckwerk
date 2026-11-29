@@ -12,7 +12,9 @@ AI = "ai_task.home"
 
 
 @pytest.fixture
-def hub(hub):
+def hub(hub, monkeypatch):
+    import autostart
+    monkeypatch.setattr(autostart, "LIGHT_SETTLE", 0)
     hub.setup_printers()
     hub.set_print(gcode_state="IDLE")
     hub.ha.s.update({AI: st("2026-11-29"), "person.ada": st("not_home", user_id=ADMIN)})
@@ -64,6 +66,7 @@ def test_an_empty_plate_starts_the_job_with_a_fresh_frame(hub):
     (_, _, data), = ai_calls(hub)
     image = data["attachments"][0]["media_content_id"]
     assert data["entity_id"] == AI and image == j["plate_check"]["image"]
+    assert ("/api/light/" + SERIAL, {"on": True}) in [(p, b) for p, b in FakeBridge.log]
     saved = os.path.join(hub.app.media_dir, image.rsplit("/", 1)[1])
     with open(saved, "rb") as f:
         assert b"/api/camera/%s/snapshot?fresh=1" % SERIAL.encode() in f.read()  # the fake bridge echoes the path

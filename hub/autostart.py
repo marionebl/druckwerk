@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import threading
+import time
 import zipfile
 
 import filament
@@ -18,6 +19,7 @@ from queue_engine import START_STATUS_AGE, STARTABLE
 
 IMAGE_KEEP = 20  # plate check frames kept per printer
 FRAME_TIMEOUT = 120  # minting plus the first keyframe can take a minute
+LIGHT_SETTLE = 3  # seconds for the camera's exposure after the chamber light comes on
 BED_NAMES = {"cool_plate": "Cool Plate", "eng_plate": "Engineering Plate", "hot_plate": "High Temp Plate",
              "textured_plate": "Textured PEI Plate", "supertack_plate": "Supertack Plate"}
 PROMPT = (
@@ -166,6 +168,11 @@ class AutoStart:
         """{result: empty|not_empty|unsure|error, reason, at, image}; image is the frame's media source id."""
         at = self.app.clock()
         try:
+            try:  # a dark chamber gives "unsure"; the light is on during a print anyway
+                self.app.bridge_ok("POST", "/api/light/" + serial, {"on": True}, timeout=60)
+                time.sleep(LIGHT_SETTLE)
+            except Exception as e:  # noqa: BLE001 - the model still judges the frame
+                log("%s: light: %s" % (serial, e))
             jpeg = self.frame(serial)
             name = "autostart-%s-%d.jpg" % (serial, at)
             os.makedirs(self.app.media_dir, exist_ok=True)
