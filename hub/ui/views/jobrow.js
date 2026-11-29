@@ -4,6 +4,15 @@ import { h, icon, btn, pill, modal, field, attempt, dateTime, clock, toDate, mon
 import { stepsView, watchStart } from './progress.js';
 
 export const WAITING = ['queued', 'pending_approval'];
+const STARTED = ['starting', 'printing'];
+export const cancelledText = (j) => (STARTED.includes(j.state) ? 'Print stopped' : 'Cancelled');
+// A started job's cancel stops the print on the printer, which cannot be undone.
+export function confirmCancel(j) {
+  if (!STARTED.includes(j.state)) return Promise.resolve(true);
+  return modal('Stop this print?', (close) => h('div', { class: 'body' },
+    h('p', { style: 'margin:0' }, `${j.name || j.file} has started. Cancel stops the print on the printer. A stopped print cannot be resumed.`),
+    h('div', { class: 'row', style: 'gap:8px' }, btn('Stop print', () => close(true), 'danger'), btn('Keep printing', () => close(false)))));
+}
 export const STATE = { pending_approval: ['Needs approval', 'warn'], queued: ['Queued', ''], sending: ['Sending', 'ok'], starting: ['Starting', 'ok'], printing: ['Printing', 'ok'], drying: ['Drying', 'ok'], done: ['Done', 'ok'], failed: ['Failed', 'err'], cancelled: ['Cancelled', ''] };
 // Open requests for a nozzle or spool change block a job; the hub sends them with the job.
 const waitText = (j) => (j.requests?.length ? 'Waiting for ' + j.requests.map((r) => r.wait).join(' and ') : '');
@@ -154,7 +163,7 @@ export function jobRow(j, o) {
   const { lines, toggle, tag } = startLines(j, o);
   if (toggle) acts.push(toggle);
   if (j.state === 'drying' && admin) acts.push(btn('Stop drying', () => act('stop', undefined, 'Drying stopped'), 'sm danger'));
-  if (['queued', 'pending_approval', 'sending', 'starting', 'printing'].includes(j.state) && (admin || own)) acts.push(btn('Cancel', () => act('cancel', undefined, 'Cancelled'), 'sm danger'));
+  if (['queued', 'pending_approval', 'sending', 'starting', 'printing'].includes(j.state) && (admin || own)) acts.push(btn('Cancel', async () => { if (await confirmCancel(j)) await act('cancel', undefined, cancelledText(j)); }, 'sm danger'));
   const el = h('div', { class: 'job' + (pending ? ' pending' : ''), draggable: canOrder && waiting ? 'true' : null, 'data-id': j.id },
     canOrder && waiting ? h('div', { class: 'grip', title: 'Drag to reorder', 'aria-hidden': 'true' }, icon('grip')) : h('div', { class: 'pos' }, waiting ? idx + 1 : ''),
     j.kind === 'dry' ? h('div', { class: 'thumb' }, '♨') : thumb(j.plate_png),

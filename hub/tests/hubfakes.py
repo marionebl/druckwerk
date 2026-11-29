@@ -232,7 +232,7 @@ class FakeBridge(BaseHTTPRequestHandler):
             return self.reply(code, answer)
         if self.path == "/api/print":
             return self.reply(200, {"result": "sent"})
-        if re.fullmatch(r"/api/(pause|light|rfid)/[A-Za-z0-9_-]+", self.path):
+        if re.fullmatch(r"/api/(pause|stop|light|rfid)/[A-Za-z0-9_-]+", self.path):
             return self.reply(200, {"sent": 1})
         if "/drying" in self.path and self.path in FakeBridge.drying_fail:
             code, text = FakeBridge.drying_fail[self.path]

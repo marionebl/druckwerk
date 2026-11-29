@@ -4,7 +4,7 @@ import { api } from '../api.js';
 import { h, clear, icon, btn, pill, empty, field, attempt, dateTime, money, loading, durSec, toast, staleNote } from '../util.js';
 import * as D from './detail.js';
 import { stepsView } from './progress.js';
-import { WAITING, STATE, jobRow, startCard } from './jobrow.js';
+import { WAITING, STATE, jobRow, startCard, confirmCancel, cancelledText } from './jobrow.js';
 
 export async function mount(ctx, root, parts = []) {
   if (parts[0]) return detailView(ctx, root, decodeURIComponent(parts[0]));
@@ -123,7 +123,7 @@ async function detailView(ctx, root, id) {
         source && btn('Reslice', () => D.reslice(ctx, j, source), 'primary'),
         j.state === 'pending_approval' && admin && btn('Approve', act('approve', 'Approved'), 'primary'),
         j.state === 'pending_approval' && admin && btn('Reject', act('reject', 'Rejected'), 'danger'),
-        ['queued', 'pending_approval', 'sending', 'starting', 'printing'].includes(j.state) && (admin || own) && btn('Cancel job', act('cancel', 'Cancelled'), 'danger'),
+        ['queued', 'pending_approval', 'sending', 'starting', 'printing'].includes(j.state) && (admin || own) && btn('Cancel job', async () => { if (await confirmCancel(j)) await act('cancel', cancelledText(j))(); }, 'danger'),
         ['failed', 'cancelled'].includes(j.state) && admin && j.kind !== 'dry' && btn('Retry', act('retry', 'Requeued')),
       ],
     }));

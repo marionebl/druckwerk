@@ -157,8 +157,6 @@ def printing_without_end(hub):
 def test_a_printing_job_without_an_end_state_can_be_removed_by_an_admin(hub):
     job = printing_without_end(hub)
     path = "/api/queue/%s/cancel" % job["id"]
-    status, body = hub.req("POST", path, {}, user=ADMIN)
-    assert status == 409 and "stop it there" in body["error"]  # a plain cancel does not pretend
     hub.grant(USER, SERIAL)
     assert hub.req("POST", path, {"force": True}, user=USER)[0] == 403
     status, body = hub.req("POST", path, {"force": True}, user=ADMIN)
@@ -167,6 +165,26 @@ def test_a_printing_job_without_an_end_state_can_be_removed_by_an_admin(hub):
     hub.set_print(gcode_state="IDLE")
     hub.req("POST", "/api/queue", {"file": "b.gcode.3mf", "target": SERIAL}, user=ADMIN)
     assert start(hub)[0] == 200
+
+
+def test_cancel_of_a_printing_job_stops_it_on_the_printer(hub):
+    job = printing_without_end(hub)
+    before = len(FakeBridge.log)
+    status, body = hub.req("POST", "/api/queue/%s/cancel" % job["id"], {}, user=ADMIN)
+    assert status == 200 and (body["state"], body["error"]) == ("cancelled", "stopped on the printer"), body
+    assert [p for p, _ in FakeBridge.log[before:]] == ["/api/stop/" + SERIAL]
+    assert hub.app.queue.jobs == []
+
+
+def test_a_refused_stop_keeps_the_printing_job(hub):
+    job = printing_without_end(hub)
+    FakeBridge.post_answer["/api/stop/" + SERIAL] = (503, {"error": "daemon not reachable"})
+    try:
+        status, body = hub.req("POST", "/api/queue/%s/cancel" % job["id"], {}, user=ADMIN)
+    finally:
+        del FakeBridge.post_answer["/api/stop/" + SERIAL]
+    assert status == 409 and "could not stop the print" in body["error"], body
+    assert [j["state"] for j in hub.app.queue.jobs] == ["printing"]
 
 
 def test_force_cancel_leaves_waiting_jobs_to_the_plain_rule(hub):

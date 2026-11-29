@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.51.0 (unreleased)
+
+- Cancel of a started job (`starting` or `printing`) now stops the print on the printer through the new bridge route `POST /api/stop/<serial>`, then ends the job as `cancelled`. Before, Druckwerk refused with "a started job runs on the printer; stop it there", and Home Assistant has no stop button for the H2S. The UI asks for a confirmation first. When the bridge refuses the stop, the job stays.
+
 ## 3.50.0 (unreleased)
 
 - New print takes newer printer data while the page is open: when the fresh printer list arrives after the cached one, and every 30 s. The models on the plate stay. Before, a cached list from a moment with no printer status said "This printer reports no AMS" although the AMS was connected.

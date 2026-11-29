@@ -5,6 +5,7 @@ get_start_state(entity_id) -> str | None (optional)   the same for a start: None
 call_service(domain, service, data) -> any  raises on refusal (pausing and resuming automations)
 send_print(data) -> any                     sends one file to a printer; raises on refusal, the message is kept on the job
 set_speed(serial, level) -> any (optional)   sets the print speed level ("silent"); raises on refusal
+stop_print(serial) -> any (optional)        stops the print on the printer; raises on refusal
 get_trays(serial) -> [{"type": "PLA", "colour": "#RRGGBB"}]   loaded AMS trays
 get_nozzle(serial) -> "0.4" | None (optional)   installed nozzle diameter in mm; None when unknown, which never blocks a start
 dry (optional): start(serial, {"ams_id", "temp", "hours", "filament"}) and stop(serial, ams_id) raise on refusal;
@@ -88,7 +89,7 @@ def _tray_ok(v):
 class Queue:
     def __init__(self, registry, data_dir, get_state, call_service, get_trays=None,
                  clock=time.time, start_timeout=START_TIMEOUT, job_allowed=None, dry=None, send_print=None, get_nozzle=None, get_requests=None,
-                 get_start_state=None, on_drop=None, has_file=None, busy_until=None, set_speed=None):
+                 get_start_state=None, on_drop=None, has_file=None, busy_until=None, set_speed=None, stop_print=None):
         self.registry = registry
         self.path = os.path.join(data_dir, "queue.json")
         self.get_state, self.call_service = get_state, call_service
@@ -99,6 +100,7 @@ class Queue:
         self.busy_until = busy_until or (lambda serial: None)
         self.send_print = send_print  # send_print(data) sends one file; raises with the refusal text
         self.set_speed = set_speed or (lambda serial, level: None)  # set_speed(serial, level) raises when the bridge refuses
+        self.stop_print = stop_print
         self.get_trays = get_trays or (lambda serial: [])
         self.clock, self.start_timeout = clock, start_timeout
         # job_allowed(job, serial) lets the access layer veto a job at start time (grant lapsed).
@@ -290,11 +292,27 @@ class Queue:
                 self._finish(job, "failed", "removed by admin")
                 self._save()
                 return job
+            if job["state"] == "sending":
+                raise QueueError("the file is still being sent to the printer; cancel again when the job shows Starting")
+            if job["state"] in ("starting", "printing"):
+                return self._stop(job)
             if job["state"] not in WAITING:
-                raise QueueError("a started job runs on the printer; stop it there")
+                raise QueueError("this job has ended")
             self._finish(job, "cancelled")
             self._save()
             return job
+
+    def _stop(self, job):
+        """Stop the print on the printer, then end the job; if the bridge cannot stop it, the job stays."""
+        if not self.stop_print:
+            raise QueueError("this app cannot stop a print; stop it on the printer")
+        try:
+            self.stop_print(job["printer"])
+        except Exception as e:  # the bridge's refusal text is the useful part
+            raise QueueError("could not stop the print on the printer: " + (str(e) or e.__class__.__name__))
+        self._finish(job, "cancelled", "stopped on the printer")
+        self._save()
+        return job
 
     def retry(self, job_id):
         with self.lock:

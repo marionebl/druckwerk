@@ -1000,6 +1000,14 @@ def post_pause(h, m, body):
     send_command(h, acc, serial, [{"print": {"command": "pause", "sequence_id": "0", "param": ""}}])
 
 
+def post_stop(h, m, body):
+    serial, acc = m.group(1), owner(m.group(1))
+    if not acc:
+        return h.send(404, {"error": "unknown printer"})
+    # The vendor slicer's command_task_abort payload; the firmware ignores it unsigned, as it does pause.
+    send_command(h, acc, serial, [{"print": {"command": "stop", "sequence_id": "0", "param": ""}}])
+
+
 # print_speed params of the vendor slicer and the vendor HA integration.
 SPEED_LEVELS = {"silent": "1", "standard": "2", "sport": "3", "ludicrous": "4"}
 
@@ -1223,6 +1231,7 @@ ROUTES = [
     ("POST", r"/api/light/" + SER, post_light, MAX_SMALL_BODY),
     ("POST", r"/api/rfid/" + SER, post_rfid, MAX_SMALL_BODY),
     ("POST", r"/api/pause/" + SER, post_pause, MAX_SMALL_BODY),
+    ("POST", r"/api/stop/" + SER, post_stop, MAX_SMALL_BODY),
     ("POST", r"/api/speed/" + SER, post_speed, MAX_SMALL_BODY),
     ("POST", r"/api/ams/" + SER + r"/drying", post_drying, MAX_SMALL_BODY),
     ("POST", r"/api/ams/" + SER + r"/drying/stop", post_drying_stop, MAX_SMALL_BODY),
