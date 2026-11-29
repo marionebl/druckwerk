@@ -123,7 +123,7 @@ for _i, _off in ((1, 0), (2, 2 * 3600), (6, 26 * 3600), (5, 3 * 3600)):
     JOBS[_i]["expected_start"] = NOW() + _off
 JOBS[3]["expected_start"] = None
 JOBS[1]["auto_start"] = JOBS[2]["auto_start"] = True
-JOBS[5]["auto_hold"] = "Plate check: not empty: a part is on the plate"
+JOBS[5].update(auto_start=True, auto_hold="Plate check: not empty: a part is on the plate", auto_recheck_at=NOW() + 240)
 
 
 def job_requests(jid):
@@ -798,7 +798,7 @@ class H(BaseHTTPRequestHandler):
             on = bool(J().get("on"))
             jb["auto_start"] = on
             if on:
-                jb["auto_hold"] = None
+                jb["auto_hold"] = jb["auto_recheck_at"] = None
             return ok(jb)
         r = re.fullmatch(r"api/queue/([0-9a-f]{12})/(\w+)", path)
         if r and m == "POST":
