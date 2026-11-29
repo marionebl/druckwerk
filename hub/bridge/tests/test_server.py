@@ -956,6 +956,47 @@ class KeepOpenTest(unittest.TestCase):
                         self.events("SERIAL001"))
 
 
+class StatusRestartTest(unittest.TestCase):
+    """Live 2026-11-29: the daemon ran, but every /status call timed out until someone restarted the app."""
+
+    def setUp(self):
+        self.cloud = mock_cloud.start()
+        self.dir = tempfile.TemporaryDirectory()
+        self.starts, self.slow, self.ignore = (os.path.join(self.dir.name, n) for n in ("starts", "slow", "ignore"))
+        env = {"MOCK_STARTS": self.starts, "MOCK_STATUS_SLOW": self.slow, "MOCK_IGNORE_PUSHALL": self.ignore,
+               "DW_STATUS_TIMEOUT": "0.5", "DW_STATUS_DEAD": "1", "DW_STATUS_SAMPLE": "0.3", "DW_PROBE_WAIT": "2",
+               "DW_RESTART_BACKOFF": "30", "DW_START_GRACE": "0"}
+        self.s = Server(self.cloud, extra_env=env)
+        login(self.s, "a@example.com")
+        daemon_up(self.s, self.s.base)
+
+    def tearDown(self):
+        self.s.close()
+        self.dir.cleanup()
+
+    def test_status_that_keeps_timing_out_restarts_the_daemon(self):
+        with open(self.slow, "w") as f:
+            f.write("3")
+        open(self.ignore, "w").close()
+        end = time.time() + 4
+        while time.time() < end:
+            self.s.req("GET", "/api/status/SERIAL001")
+            time.sleep(0.3)
+        self.assertTrue(wait_for(lambda: count(self.starts) == 2, 15), count(self.starts))
+        self.assertRegex(self.s.logtext(), r"status SERIAL001 failed for \d+s: will probe")
+
+    def test_one_slow_status_restarts_nothing(self):
+        with open(self.slow, "w") as f:
+            f.write("3")
+        self.s.req("GET", "/api/status/SERIAL001")
+        os.remove(self.slow)
+        for _ in range(5):
+            self.s.req("GET", "/api/status/SERIAL001")
+            time.sleep(0.4)
+        time.sleep(2)
+        self.assertEqual(count(self.starts), 1)
+
+
 class CameraRestartTest(unittest.TestCase):
     """A camera URL timeout restarts the daemon only when the printer does not answer a pushall probe (mock controls: see mock_daemon.py).
     The mock status is idle: it changes only after a pushall, unless MOCK_IGNORE_PUSHALL exists."""
