@@ -4,6 +4,7 @@ get_state(entity_id) -> str | None          fresh state of the vendor integratio
 get_start_state(entity_id) -> str | None (optional)   the same for a start: None when the status is too old (default: get_state)
 call_service(domain, service, data) -> any  raises on refusal (pausing and resuming automations)
 send_print(data) -> any                     sends one file to a printer; raises on refusal, the message is kept on the job
+set_speed(serial, level) -> any (optional)   sets the print speed level ("silent"); raises on refusal
 get_trays(serial) -> [{"type": "PLA", "colour": "#RRGGBB"}]   loaded AMS trays
 get_nozzle(serial) -> "0.4" | None (optional)   installed nozzle diameter in mm; None when unknown, which never blocks a start
 dry (optional): start(serial, {"ams_id", "temp", "hours", "filament"}) and stop(serial, ams_id) raise on refusal;
@@ -28,12 +29,13 @@ START_STATUS_AGE = 60  # seconds a print start may rely on a printer status
 SEND_LOST = "send timed out; check the printer before you retry"  # the file may have reached the printer
 # Send-time print options with the defaults of the bridge before they existed. TRI options also take "auto".
 OPTIONS = {"timelapse": False, "bed_leveling": True, "use_ams": True, "flow_cali": True, "vibration_cali": True,
-           "layer_inspect": False, "nozzle_offset_cali": False, "bed_type": "auto", "ext_change_assist": False}
+           "layer_inspect": False, "nozzle_offset_cali": False, "bed_type": "auto", "ext_change_assist": False, "quiet": False}
 TRI = ("bed_leveling", "flow_cali", "nozzle_offset_cali")
 BED_TYPES = ("auto", "cool_plate", "eng_plate", "hot_plate", "textured_plate", "supertack_plate", "3d_effect_plate")
 NAME_MAX = 80
 # Drying limits: the dryers of AMS 2 Pro (45 to 65) and AMS HT (45 to 85); the bridge checks the exact unit.
 DRY_TEMP, DRY_HOURS = (45, 85), (1, 72)
+QUIET_TRIES = 3  # bridge calls for the silent level before the job prints at normal speed
 DRY_GRACE = 120  # seconds after the start in which the AMS may not report drying yet
 DRY_SLACK = 600  # seconds past the set time before a job whose state is unknown counts as done
 WAITING = ("queued", "pending_approval")  # not yet sent to a printer
@@ -86,7 +88,7 @@ def _tray_ok(v):
 class Queue:
     def __init__(self, registry, data_dir, get_state, call_service, get_trays=None,
                  clock=time.time, start_timeout=START_TIMEOUT, job_allowed=None, dry=None, send_print=None, get_nozzle=None, get_requests=None,
-                 get_start_state=None, on_drop=None, has_file=None, busy_until=None):
+                 get_start_state=None, on_drop=None, has_file=None, busy_until=None, set_speed=None):
         self.registry = registry
         self.path = os.path.join(data_dir, "queue.json")
         self.get_state, self.call_service = get_state, call_service
@@ -96,6 +98,7 @@ class Queue:
         # busy_until(serial) -> unix time the printer's current print ends (also one Druckwerk did not start), or None.
         self.busy_until = busy_until or (lambda serial: None)
         self.send_print = send_print  # send_print(data) sends one file; raises with the refusal text
+        self.set_speed = set_speed or (lambda serial, level: None)  # set_speed(serial, level) raises when the bridge refuses
         self.get_trays = get_trays or (lambda serial: [])
         self.clock, self.start_timeout = clock, start_timeout
         # job_allowed(job, serial) lets the access layer veto a job at start time (grant lapsed).
@@ -483,7 +486,7 @@ class Queue:
                     "bed_leveling": o["bed_leveling"], "use_ams": o["use_ams"], "force": True}
             # Advanced options go along only when they differ from the default, as old jobs and callers expect.
             for k in OPTIONS:
-                if k not in data and o.get(k, OPTIONS[k]) != OPTIONS[k]:
+                if k not in data and k != "quiet" and o.get(k, OPTIONS[k]) != OPTIONS[k]:
                     data[k] = o[k]
             self.send_print(data)
         except Exception as e:  # the guard's refusal text is the useful part
@@ -538,7 +541,31 @@ class Queue:
                 self._tick_printing(job, status)
             if (job["state"], job.get("error"), job.get("finished_at")) != before:  # a running job would rewrite the file every tick
                 self._save()
-            return job
+            quiet = state != "drying" and stage == "printing" and self._wants_quiet(job)
+        if quiet:
+            self._send_quiet(job, serial)
+        return job
+
+    def _wants_quiet(self, job):
+        return (job["state"] == "printing" and job.get("options", {}).get("quiet") is True
+                and not job.get("quiet_sent") and job.get("quiet_tries", 0) < QUIET_TRIES)
+
+    def _send_quiet(self, job, serial):
+        # Outside the lock: the bridge call is slow. The start G-code resets the speed level, so only a running print gets it.
+        try:
+            self.set_speed(serial, "silent")
+            ok = True
+        except Exception as e:  # noqa: BLE001 - retried on the next tick
+            ok = False
+            log.warning("quiet mode: could not set the silent speed on %s: %s", serial, str(e) or e.__class__.__name__)
+        with self.lock:
+            if ok:
+                job["quiet_sent"] = True
+            else:
+                job["quiet_tries"] = job.get("quiet_tries", 0) + 1
+                if job["quiet_tries"] >= QUIET_TRIES:
+                    log.error("quiet mode: giving up on job %s after %d tries; it prints at the normal speed", job["id"], QUIET_TRIES)
+            self._save()
 
     def _tick_drying(self, job, state):
         d, age = job["dry"], self.clock() - job["started_at"]

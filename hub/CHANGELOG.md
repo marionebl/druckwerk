@@ -1,8 +1,13 @@
 # Changelog
 
-## 3.44.1 (unreleased)
+## 3.45.1 (unreleased)
 
 - Printers page: a shared printers answer that is not a list (cut by a reload) no longer hides the local printer cards.
+
+## 3.45.0 (unreleased)
+
+- New print option "Quiet mode" (`quiet`): the job runs at the printer's silent speed level (half speed, lower acceleration, about twice the print time). The app sets the level once the print has really started, because the start G-code resets it; a failed call is retried 3 times.
+- Bridge: `POST /api/speed/<serial>` with `{"level": "silent"|"standard"|"sport"|"ludicrous"}`.
 
 ## 3.44.0 (unreleased)
 

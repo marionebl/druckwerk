@@ -160,7 +160,7 @@ def test_print_options_are_validated_and_defaults_kept(make):
     job = make.add(F, target="S1")
     assert job["options"] == {"timelapse": False, "bed_leveling": True, "use_ams": True, "flow_cali": True,
                               "vibration_cali": True, "layer_inspect": False, "nozzle_offset_cali": False,
-                              "bed_type": "auto", "ext_change_assist": False}
+                              "bed_type": "auto", "ext_change_assist": False, "quiet": False}
     job = make.add(F, target="S1", options={"bed_leveling": "auto", "bed_type": "cool_plate", "layer_inspect": True})
     assert (job["options"]["bed_leveling"], job["options"]["bed_type"], job["options"]["layer_inspect"]) == ("auto", "cool_plate", True)
     for bad in ({"bed_leveling": "maybe"}, {"vibration_cali": "auto"}, {"bed_type": "gold"}, {"layer_inspect": 1},

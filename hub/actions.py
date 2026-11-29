@@ -23,7 +23,7 @@ CONFIRM_TEXT = (
 BED_TYPES = ["auto", "cool_plate", "eng_plate", "hot_plate", "textured_plate", "supertack_plate", "3d_effect_plate"]
 # Print options of the vendor slicer's dialog. A tri option takes on, off or "auto".
 OPTIONS = {
-    **{k: {"kind": "bool"} for k in ("timelapse", "use_ams", "vibration_cali", "layer_inspect", "ext_change_assist")},
+    **{k: {"kind": "bool"} for k in ("timelapse", "use_ams", "vibration_cali", "layer_inspect", "ext_change_assist", "quiet")},
     **{k: {"kind": "tri"} for k in ("bed_leveling", "flow_cali", "nozzle_offset_cali")},
     "bed_type": {"kind": "enum", "values": BED_TYPES},
 }
@@ -174,13 +174,13 @@ ACTIONS = {
                 example="H2S", selector=TEXT),
             "options": F(
                 "options", "Options",
-                "Print options: timelapse, use_ams, vibration_cali, layer_inspect, ext_change_assist "
-                "as booleans; bed_leveling, flow_cali, nozzle_offset_cali as true, false or auto; "
+                "Print options: timelapse, use_ams, vibration_cali, layer_inspect, ext_change_assist, "
+                "quiet (silent speed level: half speed, about twice the print time) as booleans; bed_leveling, flow_cali, nozzle_offset_cali as true, false or auto; "
                 "bed_type as auto, cool_plate, eng_plate, hot_plate, textured_plate, supertack_plate "
                 "or 3d_effect_plate.",
                 tool=(
                     "Print options: timelapse, use_ams, vibration_cali, layer_inspect, "
-                    "ext_change_assist as booleans; bed_leveling, flow_cali, nozzle_offset_cali as "
+                    "ext_change_assist, quiet (silent speed level, about twice the print time) as booleans; bed_leveling, flow_cali, nozzle_offset_cali as "
                     "true, false or auto; bed_type as auto, cool_plate, eng_plate, hot_plate, "
                     "textured_plate, supertack_plate or 3d_effect_plate"
                 ),

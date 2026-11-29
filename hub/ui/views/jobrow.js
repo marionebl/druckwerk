@@ -170,6 +170,7 @@ export function jobRow(j, o) {
         blocked && h('span', { 'data-blocked': '', title: `${blocked} · asked by ${askedBy(j)}`, style: 'flex:1 1 0;min-width:0;color:var(--warn);overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, `${blocked} · asked by ${askedBy(j)}`),
         j.kind === 'dry' && h('span', null, `${unitName(j.dry)} · ${j.dry.temp}°C · ${j.dry.hours} h`),
         j.options?.timelapse && h('span', null, 'timelapse'),
+        j.options?.quiet && h('span', null, 'quiet'),
         tag,
         j.name && j.file && j.name !== j.file.replace(/\.gcode\.3mf$/, '') && h('span', null, j.source || j.file),
         h('span', null, dateTime(j.finished_at || j.created_at))),

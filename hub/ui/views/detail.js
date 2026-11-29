@@ -7,7 +7,7 @@ import { gcodePreview } from './preview.js';
 export const OPTION_LABELS = {
   timelapse: 'Timelapse', use_ams: 'Use AMS', bed_leveling: 'Bed leveling', flow_cali: 'Flow dynamics calibration',
   vibration_cali: 'Vibration calibration', layer_inspect: 'First layer inspection', nozzle_offset_cali: 'Nozzle offset calibration',
-  bed_type: 'Build plate in the printer', ext_change_assist: 'External spool change assist',
+  bed_type: 'Build plate in the printer', ext_change_assist: 'External spool change assist', quiet: 'Quiet mode',
 };
 const TRI = ['bed_leveling', 'flow_cali', 'nozzle_offset_cali'];
 const BED_TYPES = [['auto', 'Auto'], ['cool_plate', 'Cool Plate'], ['eng_plate', 'Engineering Plate'], ['hot_plate', 'High Temp Plate'], ['textured_plate', 'Textured PEI Plate'], ['supertack_plate', 'Supertack Plate'], ['3d_effect_plate', '3D Effect Plate']];

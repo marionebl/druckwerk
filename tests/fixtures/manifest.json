@@ -243,7 +243,7 @@
         "options": {
           "required": false,
           "title": "Options",
-          "description": "Print options: timelapse, use_ams, vibration_cali, layer_inspect, ext_change_assist as booleans; bed_leveling, flow_cali, nozzle_offset_cali as true, false or auto; bed_type as auto, cool_plate, eng_plate, hot_plate, textured_plate, supertack_plate or 3d_effect_plate.",
+          "description": "Print options: timelapse, use_ams, vibration_cali, layer_inspect, ext_change_assist, quiet (silent speed level: half speed, about twice the print time) as booleans; bed_leveling, flow_cali, nozzle_offset_cali as true, false or auto; bed_type as auto, cool_plate, eng_plate, hot_plate, textured_plate, supertack_plate or 3d_effect_plate.",
           "example": {
             "timelapse": true,
             "bed_leveling": "auto",
@@ -779,6 +779,9 @@
                 "ext_change_assist": {
                   "type": "boolean"
                 },
+                "quiet": {
+                  "type": "boolean"
+                },
                 "bed_leveling": {
                   "anyOf": [
                     {
@@ -832,7 +835,7 @@
                 }
               },
               "additionalProperties": false,
-              "description": "Print options: timelapse, use_ams, vibration_cali, layer_inspect, ext_change_assist as booleans; bed_leveling, flow_cali, nozzle_offset_cali as true, false or auto; bed_type as auto, cool_plate, eng_plate, hot_plate, textured_plate, supertack_plate or 3d_effect_plate"
+              "description": "Print options: timelapse, use_ams, vibration_cali, layer_inspect, ext_change_assist, quiet (silent speed level, about twice the print time) as booleans; bed_leveling, flow_cali, nozzle_offset_cali as true, false or auto; bed_type as auto, cool_plate, eng_plate, hot_plate, textured_plate, supertack_plate or 3d_effect_plate"
             },
             "name": {
               "type": "string",
@@ -1138,5 +1141,5 @@
       }
     ]
   },
-  "revision": "f24047d5b55c"
+  "revision": "349d76cbd62b"
 }
