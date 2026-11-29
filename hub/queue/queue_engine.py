@@ -243,6 +243,30 @@ class Queue:
             self._save()
             return job
 
+    def set_auto_start(self, job_id, on):
+        """Turn auto-start on or off for a waiting job; turning it on also clears a hold from an earlier try."""
+        if not isinstance(on, bool):
+            raise ValueError("on must be true or false")
+        with self.lock:
+            job = self._find(job_id)
+            if job["state"] not in WAITING:
+                raise QueueError("only waiting jobs can start by themselves")
+            job["auto_start"] = on
+            if on:
+                job["auto_hold"] = None
+            self._save()
+            return job
+
+    def hold_auto_start(self, job_id, why, check=None):
+        """Auto-start stopped for this job and waits for a person; check: the plate check that stopped it."""
+        with self.lock:
+            job = self._find(job_id)
+            job["auto_hold"] = why
+            if check is not None:
+                job["plate_check"] = check
+            self._save()
+            return job
+
     def cancel(self, job_id, force=False):
         """force (the access layer allows it to admins only) removes a printing job the printer never reports as ended."""
         with self.lock:
@@ -344,7 +368,8 @@ class Queue:
 
     # -- start --
     def start(self, serial, plate_clear=False, job_id=None, confirmed=False):
-        # Only a person starts a job: a print after confirming the plate is clear, a drying after confirming the start.
+        # A person starts a job (a print after confirming the plate is clear, a drying after confirming the start),
+        # or auto-start does after its plate check (hub/autostart.py).
         # The lock covers the choice and the reservation only; the send itself runs without it.
         printer = self.registry.get(serial)
         if not printer:

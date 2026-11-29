@@ -75,6 +75,12 @@ class Notifier:
                     self.pushed[(serial, nxt["id"])] = self.app.clock()
                     self.notify_admins(serial, "Plate clear? Start next: %s" % (nxt.get("name") or nxt.get("file")),
                                        [{"action": "%s%s_%s" % (ACTION_PREFIX, serial, nxt["id"]), "title": "Plate clear, start"}])
+            elif etype == "auto_start_held":
+                # Auto-start runs while nobody watches, so this reaches the admins also when they are away.
+                self.pushed[(serial, job.get("id"))] = self.app.clock()
+                self.push(self.admin_ids(serial), "Auto-start stopped for %s. %s" % (
+                    job.get("name") or job.get("file"), event.get("reason") or ""),
+                    [{"action": "%s%s_%s" % (ACTION_PREFIX, serial, job.get("id")), "title": "Plate clear, start"}], anywhere=True)
             elif etype == "load_requested":
                 r = event.get("request") or {}
                 note = (": " + r["note"]) if r.get("note") else ""
@@ -123,14 +129,14 @@ class Notifier:
             return
         self.push(ids, message)
 
-    def push(self, admins, message, actions=None):
+    def push(self, admins, message, actions=None, anywhere=False):
         recipients = self.options["recipients"]
         if not recipients:
             return
         states = self.app.ha.states()
         for person, service in recipients.items():
             s = states.get(person)
-            if not s or s["state"] != "home" or (s.get("attributes") or {}).get("user_id") not in admins:
+            if not s or (s["state"] != "home" and not anywhere) or (s.get("attributes") or {}).get("user_id") not in admins:
                 continue
             try:
                 self.app.ha.call_service("notify", service.removeprefix("notify."), {

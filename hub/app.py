@@ -22,6 +22,7 @@ import zipfile
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import actions
+from autostart import AutoStart
 import externals
 import files
 import filament
@@ -208,6 +209,7 @@ class App:
         self.media_roots = list(MEDIA_ROOTS)
         self.media_dir = MEDIA_DIR
         self.sender, self.watchdog, self.notifier, self.integration = Sender(self), Watchdog(self), Notifier(self), Integration(self)
+        self.autostart = AutoStart(self)
         self.secret = self._load_secret()
         self._auto_at = None
         self._cache = {}
@@ -723,6 +725,7 @@ class App:
             self.sync()
         except Exception as e:  # noqa: BLE001
             log("sync: %s" % e)
+        self.autostart.tick()
 
     def run_ticker(self, stop, every):
         self.try_auto_register()  # at startup, before the first wait

@@ -280,6 +280,27 @@ ACTIONS = {
                 required=True, example="a1b2c3d4e5f6", selector=TEXT),
         },
     },
+    "set_auto_start": {
+        "title": "Set auto-start",
+        "description": (
+            "Turns auto-start on or off for a waiting job. With it on, the job starts by itself when it is first "
+            "in its printer's queue and the printer is free; a print starts only after a camera check by a vision "
+            "model finds the plate empty, otherwise the admins are asked. Printer admins only."
+        ),
+        "response": "optional",
+        "serial_fields": [],
+        "fields": {
+            "job_id": F(
+                "string", "Job",
+                "Queue job id (12 hex characters) from get_queue.",
+                tool="Queue job id from druckwerk_get_queue",
+                required=True, example="a1b2c3d4e5f6", selector=TEXT),
+            "on": F(
+                "bool", "On", "True turns auto-start on, false turns it off.",
+                tool="True to turn auto-start on, false to turn it off",
+                required=True, example=True, selector=BOOL),
+        },
+    },
     "approve_job": {
         "title": "Approve job",
         "description": (
@@ -453,6 +474,7 @@ TOOLS = {
         "Move a waiting job to a 0-based position. Users reorder only within their own slots, admins any."), WRITE),
     "druckwerk_move_job": ("move_job", "Change a waiting job's target printer, or to any. Admins only.", WRITE),
     "druckwerk_skip_job": ("skip_job", "Send a waiting job to the end of the queue. Admins only.", WRITE),
+    "druckwerk_set_auto_start": ("set_auto_start", "Turn auto-start on or off for a waiting job. Admins only.", WRITE),
     "druckwerk_approve_job": ("approve_job", "Approve a job waiting for approval. Admins only.", WRITE),
     "druckwerk_reject_job": ("reject_job", "Reject a job waiting for approval. Admins only.", CANCEL),
     "druckwerk_retry_job": ("retry_job", "Put a failed or cancelled job back into the queue. Admins only.", WRITE),
@@ -622,7 +644,7 @@ def duration(seconds):
 
 def job_summary(job):
     keys = ("id", "kind", "name", "file", "state", "target", "printer", "model", "owner_name", "grams", "print_seconds", "cost",
-            "error", "options", "created_at", "started_at", "finished_at")
+            "error", "options", "created_at", "started_at", "finished_at", "auto_start", "auto_wait", "auto_hold", "plate_check")
     out = {k: job[k] for k in keys if k in job}
     if job.get("print_seconds"):
         out["print_time"] = duration(job["print_seconds"])
@@ -716,6 +738,9 @@ class Ops:
 
     def skip_job(self, job_id):
         return self.job_action("skip", job_id)
+
+    def set_auto_start(self, job_id, on):
+        return self.job_action("auto-start", job_id, on=on)
 
     def approve_job(self, job_id):
         return self.job_action("approve", job_id)

@@ -379,6 +379,33 @@
       }
     },
     {
+      "name": "set_auto_start",
+      "description": "Turns auto-start on or off for a waiting job. With it on, the job starts by itself when it is first in its printer's queue and the printer is free; a print starts only after a camera check by a vision model finds the plate empty, otherwise the admins are asked. Printer admins only.",
+      "response": "optional",
+      "serial_fields": [],
+      "title": "Set auto-start",
+      "fields": {
+        "job_id": {
+          "required": true,
+          "title": "Job",
+          "description": "Queue job id (12 hex characters) from get_queue.",
+          "example": "a1b2c3d4e5f6",
+          "selector": {
+            "text": {}
+          }
+        },
+        "on": {
+          "required": true,
+          "title": "On",
+          "description": "True turns auto-start on, false turns it off.",
+          "example": true,
+          "selector": {
+            "boolean": {}
+          }
+        }
+      }
+    },
+    {
       "name": "approve_job",
       "description": "Approves a job that waits for approval so it becomes queued. Printer admins only.",
       "response": "optional",
@@ -926,6 +953,33 @@
         }
       },
       {
+        "name": "druckwerk_set_auto_start",
+        "description": "Turn auto-start on or off for a waiting job. Admins only.",
+        "annotations": {
+          "read_only": false,
+          "destructive": false,
+          "idempotent": false,
+          "open_world": false
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "job_id": {
+              "type": "string",
+              "description": "Queue job id from druckwerk_get_queue"
+            },
+            "on": {
+              "type": "boolean",
+              "description": "True to turn auto-start on, false to turn it off"
+            }
+          },
+          "required": [
+            "job_id",
+            "on"
+          ]
+        }
+      },
+      {
         "name": "druckwerk_approve_job",
         "description": "Approve a job waiting for approval. Admins only.",
         "annotations": {
@@ -1084,5 +1138,5 @@
       }
     ]
   },
-  "revision": "46e2411934b2"
+  "revision": "f24047d5b55c"
 }

@@ -118,6 +118,8 @@ JOBS = [
     job("a00000000007", "vase_wide_walls.gcode.3mf", H2S, "u-alex", "queued", grams=30.0, cost=0.66, nozzle="0.6"),  # the printer has 0.4
 ]
 JOBS[1]["name"] = "Cable clips for the desk"
+JOBS[2]["auto_start"] = True
+JOBS[5]["auto_hold"] = "Plate check: not empty: a part is on the plate"
 
 
 def job_requests(jid):
@@ -757,6 +759,18 @@ class H(BaseHTTPRequestHandler):
         r = re.fullmatch(r"api/queue/([0-9a-f]{12})/plate\.png", path)
         if r:
             return svg(plate_svg(r.group(1)))
+        r = re.fullmatch(r"api/queue/([0-9a-f]{12})/auto-start", path)
+        if r and m == "POST":
+            if not admin:
+                raise Err(403, "rule: only an admin of the printer can change auto-start")
+            jb = find(r.group(1))
+            if jb["state"] not in WAITING:
+                raise Err(409, "only waiting jobs can auto-start")
+            on = bool(J().get("on"))
+            jb["auto_start"] = on
+            if on:
+                jb["auto_hold"] = None
+            return ok(jb)
         r = re.fullmatch(r"api/queue/([0-9a-f]{12})/(\w+)", path)
         if r and m == "POST":
             return ok(job_action(ident, r.group(1), r.group(2), J()))

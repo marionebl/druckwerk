@@ -255,6 +255,11 @@ class Bound:
         self._need_admin([serial], "only an admin of the printer can start a job")
         return self.q.start(serial, plate_clear=plate_clear, job_id=job_id, confirmed=confirmed)
 
+    def set_auto_start(self, job_id, on):
+        # Auto-start starts a job without a person, so it needs the same right as a start.
+        self._need_admin(self.a.serials_of(self._job(job_id)), "only an admin of the job's printer can turn on auto-start")
+        return self.q.set_auto_start(job_id, on)
+
     def stop_dry(self, job_id):
         self._need_admin(self.a.serials_of(self._job(job_id)), "only an admin of the job's printer can stop a drying")
         return self.q.stop_dry(job_id)

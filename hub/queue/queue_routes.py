@@ -81,6 +81,9 @@ def make_routes(q, access=None, is_internal=lambda h: False, caller_of=None):
         b = h.json()
         return api.cancel(m.group(1), force=b.get("force") is True)
 
+    def auto_start(h, m, api):
+        return api.set_auto_start(m.group(1), h.json().get("on"))
+
     def one(name):
         return lambda h, m, api: getattr(api, name)(m.group(1))
 
@@ -96,6 +99,7 @@ def make_routes(q, access=None, is_internal=lambda h: False, caller_of=None):
         ("POST", r"/api/queue/" + ID + r"/reject", guarded(one("reject"))),
         ("POST", r"/api/queue/" + ID + r"/skip", guarded(one("skip"))),
         ("POST", r"/api/queue/" + ID + r"/stop", guarded(one("stop_dry"))),
+        ("POST", r"/api/queue/" + ID + r"/auto-start", guarded(auto_start)),
         ("POST", r"/api/printers/([^/]+)/start-next", guarded(start_next)),
         ("POST", r"/api/printers/([^/]+)/start", guarded(start_job)),
         ("GET", r"/api/grants", guarded(lambda h, m, api: api.grants_list())),
