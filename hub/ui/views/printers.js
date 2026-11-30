@@ -29,8 +29,9 @@ const readFrame = (p) => { try { const f = JSON.parse(localStorage.getItem(frame
 const ago = (t) => { const sec = Math.max(0, Math.round((Date.now() - t) / 1000)); return sec < 60 ? sec + ' s ago' : sec < 3600 ? Math.floor(sec / 60) + ' min ago' : Math.floor(sec / 3600) + ' h ago'; };
 function saveFrame(p, img) {
   try {
-    const w = Math.min(640, img.naturalWidth), c = document.createElement('canvas');
-    c.width = w; c.height = Math.round(img.naturalHeight * w / img.naturalWidth);
+    const iw = img.naturalWidth || img.videoWidth, ih = img.naturalHeight || img.videoHeight;
+    const w = Math.min(640, iw), c = document.createElement('canvas');
+    c.width = w; c.height = Math.round(ih * w / iw);
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
     localStorage.setItem(frameKey(p), JSON.stringify({ t: Date.now(), d: c.toDataURL('image/jpeg', 0.7) }));
   } catch { /* full, blocked or tainted: no cached frame */ }
@@ -43,6 +44,14 @@ function still(p, big) {
     const holder = h('div', { class: 'still' }, h('div', { class: 'off' }, icon('camera', 28), text), img);
     s = { holder, img, text, running: false, url: p.camera_url, pause: big ? 2000 : 10000, saved: 0 };
     stills.set(key, s);
+    // The cloud camera can take minutes after a bridge restart. The placeholder says so instead of loading forever.
+    // One timer per camera for the page's life: it ends with the first frame.
+    const since = Date.now();
+    const wait = setInterval(() => {
+      if (holder.classList.contains('ok')) { clearInterval(wait); return; }
+      const sec = Math.round((Date.now() - since) / 1000);
+      if (sec >= 15) text.textContent = `No camera image yet. Still trying (${sec < 60 ? sec + ' s' : Math.floor(sec / 60) + ' min'}).`;
+    }, 1000);
     const old = readFrame(p);
     if (old) {
       // Overlay label: no layout space. It ticks while the cached frame is the only one.
@@ -95,6 +104,11 @@ function live(p) {
   const url = new URL(p.camera_url, location.href).href;
   let player = null, starting = false, retry = 0, timer = null;
   const playing = () => { wrap.classList.add('playing'); retry = 0; };
+  // The live picture also refreshes the cached frame (every 20 s), so the next visit shows a recent one at once.
+  const keepFrame = (ev) => {
+    const s = stills.get(p.serial + ':big');
+    if (s && ev.target.videoWidth && Date.now() - s.saved > 20000) { s.saved = Date.now(); saveFrame(p, ev.target); }
+  };
   const drop = () => { if (player) { player.destroy(); player = null; } wrap.classList.remove('playing'); };
   const again = () => {
     drop();
@@ -125,6 +139,7 @@ function live(p) {
     pl.on(mpegts.Events.ERROR, again);
     pl.on(mpegts.Events.LOADING_COMPLETE, again);
     video.addEventListener('playing', playing);
+    video.addEventListener('timeupdate', keepFrame);
     let seen = -1, since = Date.now();
     player = {
       destroy: () => { pl.destroy(); video.remove(); },

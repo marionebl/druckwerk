@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.52.1
+
+- Printer page: when the camera gives no picture for 15 s, the placeholder says "No camera image yet. Still trying (N min)." instead of "Loading camera image…" for as long as the cloud camera takes (minutes after a bridge restart).
+- Printer page: the live video refreshes the cached camera frame every 20 s, so the next visit shows a recent frame with its age at once. Before, the still loop paused while the video played, so the cached frame aged.
+
 ## 3.52.0 (unreleased)
 
 - Printer page: the Queue section lists its jobs in the History item layout: thumbnail at the left edge, one-line title with the state pill, and a meta line that starts with the date, then weight, cost and the owner with the user icon. The position column and the owner avatar are gone there; the buttons stay under each item. The Queue page is unchanged.
