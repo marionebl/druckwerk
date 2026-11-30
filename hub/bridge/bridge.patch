@@ -1,6 +1,6 @@
 diff -ruN -x tests -x target a/Cargo.lock b/Cargo.lock
---- a/Cargo.lock	2026-11-27 21:06:35.043229393 +0000
-+++ b/Cargo.lock	2026-11-27 21:06:35.048976615 +0000
+--- a/Cargo.lock	2026-11-30 18:06:59.476936212 +0000
++++ b/Cargo.lock	2026-11-30 18:06:59.484024781 +0000
 @@ -235,8 +235,29 @@
  ]
  
@@ -125,8 +125,8 @@ diff -ruN -x tests -x target a/Cargo.lock b/Cargo.lock
  version = "0.1.1"
  source = "registry+https://github.com/rust-lang/crates.io-index"
 diff -ruN -x tests -x target a/Cargo.toml b/Cargo.toml
---- a/Cargo.toml	2026-11-27 21:06:35.043284006 +0000
-+++ b/Cargo.toml	2026-11-27 21:06:35.049178585 +0000
+--- a/Cargo.toml	2026-11-30 18:06:59.477201094 +0000
++++ b/Cargo.toml	2026-11-30 18:06:59.484024781 +0000
 @@ -24,6 +24,7 @@
  dirs = "6"
  uuid = { version = "1", features = ["v5"] }
@@ -136,8 +136,8 @@ diff -ruN -x tests -x target a/Cargo.toml b/Cargo.toml
  [build-dependencies]
  cc = "1"
 diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
---- a/shim/shim.cpp	2026-11-27 21:06:35.043425756 +0000
-+++ b/shim/shim.cpp	2026-11-27 21:06:35.049280706 +0000
+--- a/shim/shim.cpp	2026-11-30 18:06:59.477260876 +0000
++++ b/shim/shim.cpp	2026-11-30 18:06:59.484024781 +0000
 @@ -8,7 +8,10 @@
   * The library is loaded at runtime via dlopen — no compile-time linking needed.
   */
@@ -540,8 +540,8 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
 +
  } // extern "C"
 diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
---- a/src/agent.rs	2026-11-27 21:06:35.043508647 +0000
-+++ b/src/agent.rs	2026-11-27 21:06:35.049467148 +0000
+--- a/src/agent.rs	2026-11-30 18:06:59.477299007 +0000
++++ b/src/agent.rs	2026-11-30 18:06:59.484024781 +0000
 @@ -45,6 +45,24 @@
      pub timelapse: bool,
      #[serde(default = "default_true")]
@@ -711,9 +711,54 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          };
          let json = serde_json::to_string(&req).unwrap();
          let req2: PrintRequest = serde_json::from_str(&json).unwrap();
+diff -ruN -x tests -x target a/src/callbacks.rs b/src/callbacks.rs
+--- a/src/callbacks.rs	2026-11-30 18:06:59.477358248 +0000
++++ b/src/callbacks.rs	2026-11-30 18:07:20.701514197 +0000
+@@ -5,8 +5,15 @@
+ 
+ use std::ffi::CStr;
+ use std::os::raw::{c_char, c_int, c_uint, c_void};
+-use std::sync::atomic::{AtomicBool, Ordering};
++use std::collections::HashMap;
++use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+ use std::sync::Mutex;
++use std::time::Instant;
++
++/// Successful server connects. The plugin reconnects MQTT by itself and calls back again; the daemon must then subscribe again.
++pub static SERVER_CONNECTS: AtomicU32 = AtomicU32::new(0);
++/// When each device last sent an MQTT message ("" = messages without a device id). Read by the cache updater for its logs.
++pub static LAST_MESSAGE: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+ 
+ /// Shared state for all callbacks. Allocated on the heap and passed as the
+ /// `void* ctx` to every shim callback setter.
+@@ -66,10 +73,13 @@
+ 
+ pub extern "C" fn on_server_connected(rc: c_int, _reason: c_int, ctx: *mut c_void) {
+     let s = unsafe { state(ctx) };
+-    if rc == 0 {
++    let connects = if rc == 0 {
+         s.server_connected.store(true, Ordering::SeqCst);
+-    }
+-    tracing::debug!(rc, _reason, "server_connected callback");
++        SERVER_CONNECTS.fetch_add(1, Ordering::SeqCst) + 1
++    } else {
++        SERVER_CONNECTS.load(Ordering::SeqCst)
++    };
++    tracing::info!(rc, reason = _reason, connects, "server_connected callback");
+ }
+ 
+ pub extern "C" fn on_message(dev_id: *const c_char, msg: *const c_char, ctx: *mut c_void) {
+@@ -80,6 +90,7 @@
+         return;
+     }
+     tracing::trace!(dev_id = &*dev, len = payload.len(), "mqtt message");
++    LAST_MESSAGE.lock().unwrap().get_or_insert_with(HashMap::new).insert(dev.clone(), Instant::now());
+     let mut lock = s.messages.lock().unwrap();
+     lock.push(MqttMessage {
+         dev_id: dev,
 diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 --- a/src/camera.rs	1970-01-01 00:00:00.000000000 +0000
-+++ b/src/camera.rs	2026-11-27 21:06:35.049598906 +0000
++++ b/src/camera.rs	2026-11-30 18:02:42.806405786 +0000
 @@ -0,0 +1,1389 @@
 +//! Camera support: mint a Bambu camera URL and grab one still frame.
 +//!
@@ -2105,8 +2150,8 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +    }
 +}
 diff -ruN -x tests -x target a/src/ffi.rs b/src/ffi.rs
---- a/src/ffi.rs	2026-11-27 21:06:35.043627573 +0000
-+++ b/src/ffi.rs	2026-11-27 21:06:35.049915973 +0000
+--- a/src/ffi.rs	2026-11-30 18:06:59.477457725 +0000
++++ b/src/ffi.rs	2026-11-30 18:06:59.484024781 +0000
 @@ -28,6 +28,10 @@
      pub task_record_timelapse: c_int,
      pub task_use_ams: c_int,
@@ -2185,8 +2230,8 @@ diff -ruN -x tests -x target a/src/ffi.rs b/src/ffi.rs
      pub fn bambu_shim_load(lib_path: *const c_char) -> c_int;
      pub fn bambu_shim_load_error() -> *const c_char;
 diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
---- a/src/handle.rs	2026-11-27 21:06:35.043663088 +0000
-+++ b/src/handle.rs	2026-11-27 21:06:35.050013542 +0000
+--- a/src/handle.rs	2026-11-30 18:06:59.477386128 +0000
++++ b/src/handle.rs	2026-11-30 18:06:59.484024781 +0000
 @@ -40,6 +40,13 @@
      CancelPrint {
          reply: oneshot::Sender<()>,
@@ -2250,8 +2295,8 @@ diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
          let result = handle.start_print(req).await;
          assert!(result.is_err());
 diff -ruN -x tests -x target a/src/main.rs b/src/main.rs
---- a/src/main.rs	2026-11-27 21:06:35.043701094 +0000
-+++ b/src/main.rs	2026-11-27 21:06:35.050126082 +0000
+--- a/src/main.rs	2026-11-30 18:06:59.477401432 +0000
++++ b/src/main.rs	2026-11-30 18:06:59.484024781 +0000
 @@ -4,6 +4,7 @@
  //! Phase 2: `daemon` subcommand — axum HTTP API on localhost
  
@@ -2282,8 +2327,8 @@ diff -ruN -x tests -x target a/src/main.rs b/src/main.rs
  
              // Pre-subscribe to all configured printers so the cache is warm
 diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
---- a/src/server.rs	2026-11-27 21:06:35.043787694 +0000
-+++ b/src/server.rs	2026-11-27 21:08:26.661103280 +0000
+--- a/src/server.rs	2026-11-30 18:06:59.477418684 +0000
++++ b/src/server.rs	2026-11-30 18:09:08.287650270 +0000
 @@ -11,6 +11,9 @@
  //!   GET  /status/:device_id — cached printer status (instant) or live query
  //!   GET  /ams/:device_id    — AMS tray info extracted from cached status
@@ -2353,7 +2398,72 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      state: &SharedState,
      device_id: &str,
  ) -> Option<serde_json::Value> {
-@@ -618,6 +650,25 @@
+@@ -594,30 +626,88 @@
+ // Background cache updater
+ // ---------------------------------------------------------------------------
+ 
++/// Log when a subscribed device sends no MQTT message for SILENT_AFTER, and when it sends again. A printing printer
++/// reports every few seconds; an idle one only on change, so silence alone is not an error.
++const SILENT_AFTER: Duration = Duration::from_secs(60);
++
++fn log_silence(subs: &[String], silent: &mut HashSet<String>) {
++    let last = crate::callbacks::LAST_MESSAGE.lock().unwrap().clone().unwrap_or_default();
++    for dev in subs {
++        let age = last.get(dev).map(|t| t.elapsed());
++        let quiet = age.map_or(true, |a| a > SILENT_AFTER);
++        if quiet && silent.insert(dev.clone()) {
++            tracing::warn!(device_id = %dev, secs = age.map(|a| a.as_secs()), "no MQTT message from the device for a while");
++        } else if !quiet && silent.remove(dev) {
++            tracing::info!(device_id = %dev, "MQTT messages from the device again");
++        }
++    }
++    if last.contains_key("") && silent.insert(String::new()) {
++        tracing::warn!("MQTT message without a device id");
++    }
++}
++
+ /// Spawn a background task that drains MQTT messages every second and updates
+ /// the device cache. Once a device has been subscribed (via `get_status`), the
+ /// printer pushes status updates every ~1-2s over MQTT. This task picks them
+ /// up and keeps the cache perpetually fresh so HTTP requests are always instant.
+ pub fn spawn_cache_updater(state: SharedState) {
+     tokio::spawn(async move {
++        let mut connects = crate::callbacks::SERVER_CONNECTS.load(std::sync::atomic::Ordering::SeqCst);
++        let mut silent: HashSet<String> = HashSet::new();
+         loop {
+             tokio::time::sleep(Duration::from_secs(1)).await;
+ 
+             // Only drain if there are subscribed devices
+-            let has_subs = !state.subscribed_devices.read().unwrap().is_empty();
+-            if !has_subs {
++            let subs: Vec<String> = state.subscribed_devices.read().unwrap().iter().cloned().collect();
++            if subs.is_empty() {
+                 continue;
+             }
+ 
++            // The plugin reconnects MQTT by itself; the slicer subscribes its devices again after each connect
++            // (GUI_App on_server_connected), so the daemon must too or it gets no reports.
++            let now_connects = crate::callbacks::SERVER_CONNECTS.load(std::sync::atomic::Ordering::SeqCst);
++            if now_connects != connects {
++                connects = now_connects;
++                for dev in &subs {
++                    let t0 = Instant::now();
++                    let r = state.handle.subscribe_and_pushall(dev.clone(), Duration::from_secs(10)).await;
++                    tracing::info!(device_id = %dev, connects, ok = r.is_ok(), secs = t0.elapsed().as_secs_f32(), "MQTT reconnected: subscribed again");
++                }
++            }
++            log_silence(&subs, &mut silent);
++
++            let t0 = Instant::now();
+             let messages = match state.handle.drain_messages().await {
+                 Ok(msgs) => msgs,
+                 Err(_) => continue,
+             };
++            if t0.elapsed() > Duration::from_secs(3) {
++                tracing::warn!(secs = t0.elapsed().as_secs_f32(), "cache updater: agent thread busy, drain waited");
++            }
+ 
+             if messages.is_empty() {
                  continue;
              }
  
@@ -2379,7 +2489,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
              // Group messages by device_id, keep the best (largest) per device
              let mut best_per_device: HashMap<String, &crate::callbacks::MqttMessage> =
                  HashMap::new();
-@@ -706,6 +757,7 @@
+@@ -706,6 +796,7 @@
              .collect(),
          started_at: Instant::now(),
          plugin_version: "02.05.00.00".into(),
@@ -2387,7 +2497,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      });
      state
  }
-@@ -733,9 +785,15 @@
+@@ -733,9 +824,15 @@
          .route("/printers", get(list_printers))
          .route("/status/:device_id", get(get_status))
          .route("/ams/:device_id", get(get_ams))
@@ -2403,7 +2513,44 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
          .with_state(state)
  }
  
-@@ -995,6 +1053,15 @@
+@@ -747,6 +844,36 @@
+ mod tests {
+     use super::*;
+ 
++    // Live 2026-11-30: /status timed out until a daemon restart. A plugin reconnect must lead to a new subscription.
++    #[tokio::test]
++    async fn updater_subscribes_again_after_reconnect() {
++        use crate::handle::AgentCommand;
++        use std::sync::atomic::Ordering;
++        let (handle, mut rx) = crate::handle::test_handle_with_receiver();
++        let state = mock_state(HashMap::new());
++        let state = Arc::new(AppState { handle, cache: RwLock::new(HashMap::new()),
++            subscribed_devices: RwLock::new(["DEV1".to_string()].into_iter().collect()), printers: Vec::new(),
++            started_at: Instant::now(), plugin_version: state.plugin_version.clone(), camera: Default::default() });
++        spawn_cache_updater(state);
++        // Answer the agent commands; report the first subscribe.
++        async fn next_subscribe(rx: &mut tokio::sync::mpsc::Receiver<AgentCommand>, wait: Duration) -> Result<Option<String>, tokio::time::error::Elapsed> {
++            tokio::time::timeout(wait, async {
++                loop {
++                    match rx.recv().await {
++                        Some(AgentCommand::DrainMessages { reply }) => { let _ = reply.send(Vec::new()); }
++                        Some(AgentCommand::SubscribeAndPushall { device_id, reply, .. }) => { let _ = reply.send(Ok(())); return Some(device_id); }
++                        Some(_) => {}
++                        None => return None,
++                    }
++                }
++            }).await
++        }
++        assert!(next_subscribe(&mut rx, Duration::from_millis(2500)).await.is_err(), "subscribed without a reconnect");
++        crate::callbacks::SERVER_CONNECTS.fetch_add(1, Ordering::SeqCst);
++        let got = next_subscribe(&mut rx, Duration::from_secs(3)).await.expect("no subscribe after a reconnect");
++        assert_eq!(got.as_deref(), Some("DEV1"));
++    }
++
+     fn sample_status() -> serde_json::Value {
+         serde_json::json!({
+             "print": {
+@@ -995,6 +1122,15 @@
      }
  
      #[tokio::test]
@@ -2419,7 +2566,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      async fn nonexistent_route_returns_404() {
          let state = mock_state(HashMap::new());
          let app = router(state);
-@@ -1028,3 +1095,19 @@
+@@ -1028,3 +1164,19 @@
          assert_eq!(body["print"]["mc_percent"], 0);
      }
  }
