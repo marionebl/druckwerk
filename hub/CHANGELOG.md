@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.52.3
+
+- Bridge logs which vendor plugin call blocks the daemon's agent thread: "agent thread stuck in a plugin call" after 10 s (with the command name), and "slow agent command" for calls over 5 s. `/health` of the daemon reports `agent_busy_secs`. Live 3.52.2 showed no MQTT reconnect before the status timeouts, and the daemon logged nothing while `/status` timed out, which fits an agent thread that never returned from a plugin call.
+- The reconnect resubscribe of 3.52.2 no longer runs at the first connect after start (the warmup subscribes there).
+
 ## 3.52.2
 
 - Bridge: when the vendor plugin reconnects to the cloud MQTT server, the daemon subscribes to its printers again, as the vendor slicer does after each connect. Before, the daemon subscribed only once at start, so after a reconnect it got no printer reports, every `/status` fell back to a slow pushall that timed out, and the bridge restarted the daemon every 5 to 7 minutes (live 2026-11-30, about 100 restarts in 14 h).
