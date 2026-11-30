@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.52.2
+
+- Bridge: when the vendor plugin reconnects to the cloud MQTT server, the daemon subscribes to its printers again, as the vendor slicer does after each connect. Before, the daemon subscribed only once at start, so after a reconnect it got no printer reports, every `/status` fell back to a slow pushall that timed out, and the bridge restarted the daemon every 5 to 7 minutes (live 2026-11-30, about 100 restarts in 14 h).
+- Bridge logs: each server connect (`server_connected callback` with rc and a count), 60 s without MQTT messages from a printer and their return, and cache drains that wait over 3 s for the agent thread.
+
 ## 3.52.1
 
 - Printer page: when the camera gives no picture for 15 s, the placeholder says "No camera image yet. Still trying (N min)." instead of "Loading camera image…" for as long as the cloud camera takes (minutes after a bridge restart).
