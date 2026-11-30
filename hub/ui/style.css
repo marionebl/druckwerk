@@ -211,6 +211,9 @@ dialog.modal > .body { padding: 8px 20px 20px; display: grid; gap: 14px; }
 .group { display: grid; gap: 8px; }
 .group > h3 { display: flex; gap: 8px; align-items: center; }
 .job { display: grid; grid-template-columns: auto 56px 1fr; gap: 12px; align-items: center; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+.job.tl { grid-template-columns: 56px 1fr; }
+.job.tl .title { display: block; white-space: nowrap; text-overflow: ellipsis; }
+.job.tl .sub { gap: 2px 12px; font-variant-numeric: tabular-nums; }
 .job.dragging { opacity: .4; } .job.over { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .job.pending { border-style: dashed; background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
 .job .thumb { width: 56px; height: 56px; border-radius: 8px; background: var(--soft); object-fit: cover; display: block; }

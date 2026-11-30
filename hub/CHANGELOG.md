@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.52.0 (unreleased)
+
+- Printer page: the Queue section lists its jobs in the History item layout: thumbnail at the left edge, one-line title with the state pill, and a meta line that starts with the date, then weight, cost and the owner with the user icon. The position column and the owner avatar are gone there; the buttons stay under each item. The Queue page is unchanged.
+
 ## 3.51.0 (unreleased)
 
 - Cancel of a started job (`starting` or `printing`) now stops the print on the printer through the new bridge route `POST /api/stop/<serial>`, then ends the job as `cancelled`. Before, Druckwerk refused with "a started job runs on the printer; stop it there", and Home Assistant has no stop button for the H2S. The UI asks for a confirmation first. When the bridge refuses the stop, the job stays.

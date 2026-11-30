@@ -131,9 +131,10 @@ function moveDialog(ctx, j, o) {
 }
 
 // o: { ctx, printers, jobs (the queue, for reordering), refresh, group (waiting jobs of this list), idx,
-//      order: { dragging } when the row can be dragged and moved up or down (the queue list only), list }
+//      order: { dragging } when the row can be dragged and moved up or down (the queue list only), list,
+//      tl: true for the History item layout (no position column, one-line title, date first), as on the printer page }
 export function jobRow(j, o) {
-  const { ctx, group, idx, order } = o, e = env(ctx, o.printers);
+  const { ctx, group, idx, order, tl } = o, e = env(ctx, o.printers);
   const [stl, cls] = STATE[j.state] || [j.state, ''];
   const waiting = j.state === 'queued', pending = j.state === 'pending_approval';
   const admin = e.isAdminFor(j), own = e.isOwn(j);
@@ -164,15 +165,18 @@ export function jobRow(j, o) {
   if (toggle) acts.push(toggle);
   if (j.state === 'drying' && admin) acts.push(btn('Stop drying', () => act('stop', undefined, 'Drying stopped'), 'sm danger'));
   if (['queued', 'pending_approval', 'sending', 'starting', 'printing'].includes(j.state) && (admin || own)) acts.push(btn('Cancel', async () => { if (await confirmCancel(j)) await act('cancel', undefined, cancelledText(j)); }, 'sm danger'));
-  const el = h('div', { class: 'job' + (pending ? ' pending' : ''), draggable: canOrder && waiting ? 'true' : null, 'data-id': j.id },
-    canOrder && waiting ? h('div', { class: 'grip', title: 'Drag to reorder', 'aria-hidden': 'true' }, icon('grip')) : h('div', { class: 'pos' }, waiting ? idx + 1 : ''),
+  const who = tl ? h('span', { class: 'who-tag' }, icon('user', 14), j.owner_name, own && ' (you)')
+    : h('span', { class: 'row', style: 'gap:6px' }, h('span', { class: 'avatar' }, (j.owner_name || '?')[0].toUpperCase()), j.owner_name, own && ' (you)');
+  const date = h('span', null, dateTime(j.finished_at || j.created_at));
+  const el = h('div', { class: 'job' + (tl ? ' tl' : '') + (pending ? ' pending' : ''), draggable: canOrder && waiting ? 'true' : null, 'data-id': j.id },
+    tl ? null : canOrder && waiting ? h('div', { class: 'grip', title: 'Drag to reorder', 'aria-hidden': 'true' }, icon('grip')) : h('div', { class: 'pos' }, waiting ? idx + 1 : ''),
     j.kind === 'dry' ? h('div', { class: 'thumb' }, '♨') : thumb(j.plate_png),
     h('div', { class: 'main' },
       h('div', { class: 'row between' }, h('span', { class: 'title', title: j.name || j.source || j.file }, h('a', { href: '#/queue/' + j.id }, j.name || j.source || j.file)),
         h('span', { class: 'row', style: 'gap:6px' }, blocked ? h('span', { title: why, 'data-blocked-pill': '' }, pill('Blocked', 'warn'))
           : why && h('span', { title: why, 'data-nozzle-pill': j.nozzle }, pill(`needs ${j.nozzle} nozzle`, 'warn')), pill(stl, cls))),
       h('div', { class: 'sub' },
-        h('span', { class: 'row', style: 'gap:6px' }, h('span', { class: 'avatar' }, (j.owner_name || '?')[0].toUpperCase()), j.owner_name, own && ' (you)'),
+        tl ? date : who,
         j.grams != null && h('span', null, j.grams.toFixed(0) + ' g'),
         j.cost != null && h('span', null, money(j.cost)),
         // The blocked text takes what is left of the line, so it never adds a line.
@@ -180,9 +184,10 @@ export function jobRow(j, o) {
         j.kind === 'dry' && h('span', null, `${unitName(j.dry)} · ${j.dry.temp}°C · ${j.dry.hours} h`),
         j.options?.timelapse && h('span', null, 'timelapse'),
         j.options?.quiet && h('span', null, 'quiet'),
+        tl && who,
         tag,
         j.name && j.file && j.name !== j.file.replace(/\.gcode\.3mf$/, '') && h('span', null, j.source || j.file),
-        h('span', null, dateTime(j.finished_at || j.created_at))),
+        !tl && date),
       lines,
       e.starts[j.id] && stepsView(e.starts[j.id]),
       j.error && h('small', { style: 'color:var(--err)' }, j.error)),

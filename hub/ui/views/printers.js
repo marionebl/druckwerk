@@ -436,7 +436,7 @@ function startNext(ctx, p, mine, refresh, printers) {
 function draw(ctx, body, { camHost, model, recent }, p, mine, refresh, printers, jobs) {
   const waiting = mine.filter((j) => j.state === 'queued');
   const queueCard = h('section', { class: 'card' }, h('div', { class: 'row between' }, h('h2', { style: 'margin:0' }, 'Queue'), h('a', { href: '#/queue' }, 'Open queue')),
-    mine.length ? h('div', { class: 'stack stale-host', style: 'margin-top:12px;gap:8px' }, staleNote(), mine.map((j) => jobRow(j, { ctx, printers, jobs, refresh, group: waiting, idx: waiting.indexOf(j) })))
+    mine.length ? h('div', { class: 'stale-host' }, staleNote(), h('ol', { class: 'tl-list' }, mine.map((j) => h('li', { class: 'tl-item plain' }, jobRow(j, { ctx, printers, jobs, refresh, group: waiting, idx: waiting.indexOf(j), tl: true })))))
       : h('p', { class: 'muted' }, 'Nothing waiting.'));
   clear(body,
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, p.name), h('div', { class: 'sub' }, `${p.model} · ${p.serial.slice(0, 4)}…${p.serial.slice(-3)}`)), statusPill(p)),
