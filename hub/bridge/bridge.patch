@@ -2423,7 +2423,7 @@ diff -ruN -x tests -x target a/src/main.rs b/src/main.rs
              // Pre-subscribe to all configured printers so the cache is warm
 diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
 --- a/src/server.rs	2026-11-30 18:06:59.477418684 +0000
-+++ b/src/server.rs	2026-11-30 19:08:31.932489134 +0000
++++ b/src/server.rs	2026-11-30 20:30:41.646648568 +0000
 @@ -11,6 +11,9 @@
  //!   GET  /status/:device_id — cached printer status (instant) or live query
  //!   GET  /ams/:device_id    — AMS tray info extracted from cached status
@@ -2461,7 +2461,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
  }
  
  #[derive(Serialize, Deserialize)]
-@@ -161,6 +170,7 @@
+@@ -161,9 +170,35 @@
          bridge_version: env!("CARGO_PKG_VERSION").into(),
          api_version: API_VERSION,
          plugin_version: state.plugin_version.clone(),
@@ -2469,7 +2469,56 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      })
  }
  
-@@ -365,6 +375,32 @@
++/// A subscribed device that sent nothing for this long is subscribed again.
++const STALE_RESUBSCRIBE: Duration = Duration::from_secs(180);
++const PUSHALL_INTERVAL: Duration = Duration::from_secs(60);
++static LAST_PUSHALL: std::sync::Mutex<Option<HashMap<String, Instant>>> = std::sync::Mutex::new(None);
++
++/// Send a pushall without a new subscribe, at most once per `PUSHALL_INTERVAL` per device.
++fn request_pushall(state: &SharedState, device_id: &str) {
++    {
++        let mut last = LAST_PUSHALL.lock().unwrap();
++        let last = last.get_or_insert_with(HashMap::new);
++        if last.get(device_id).is_some_and(|t| t.elapsed() < PUSHALL_INTERVAL) {
++            return;
++        }
++        last.insert(device_id.to_string(), Instant::now());
++    }
++    let handle = state.handle.clone();
++    let dev = device_id.to_string();
++    tokio::spawn(async move {
++        let pushall = r#"{"pushing":{"sequence_id":"0","command":"pushall","version":1,"push_target":1}}"#;
++        if let Err(e) = handle.send_message(dev.clone(), pushall.into()).await {
++            tracing::warn!(device_id = %dev, error = %e, "pushall failed");
++        }
++    });
++}
++
+ async fn get_status(
+     State(state): State<SharedState>,
+     Path(device_id): Path<String>,
+@@ -179,12 +214,14 @@
+     {
+         let cache = state.cache.read().unwrap();
+         if let Some(cached) = cache.get(&device_id) {
+-            let max_age = if is_subscribed {
+-                Duration::from_secs(10)
+-            } else {
+-                Duration::from_secs(30)
+-            };
+-            if cached.updated_at.elapsed() < max_age {
++            let age = cached.updated_at.elapsed();
++            if age < Duration::from_secs(10) || (!is_subscribed && age < Duration::from_secs(30)) {
++                return Ok(Json(cached.payload.clone()));
++            }
++            // Live 2026-11-30: the H2S reports only every 10-20 s while printing, so each poll re-subscribed,
++            // and a plugin subscribe call hung the agent thread after some minutes. Ask for a report instead.
++            if is_subscribed && age < STALE_RESUBSCRIBE {
++                request_pushall(&state, &device_id);
+                 return Ok(Json(cached.payload.clone()));
+             }
+         }
+@@ -365,6 +402,32 @@
      })))
  }
  
@@ -2502,7 +2551,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
  /// POST /print — multipart upload
  ///
  /// Fields:
-@@ -529,7 +565,7 @@
+@@ -529,7 +592,7 @@
  }
  
  /// Get printer status for AMS tray parsing. Checks cache first, then does a live query.
@@ -2511,7 +2560,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      state: &SharedState,
      device_id: &str,
  ) -> Option<serde_json::Value> {
-@@ -594,30 +630,93 @@
+@@ -594,30 +657,93 @@
  // Background cache updater
  // ---------------------------------------------------------------------------
  
@@ -2607,7 +2656,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
              // Group messages by device_id, keep the best (largest) per device
              let mut best_per_device: HashMap<String, &crate::callbacks::MqttMessage> =
                  HashMap::new();
-@@ -706,6 +805,7 @@
+@@ -706,6 +832,7 @@
              .collect(),
          started_at: Instant::now(),
          plugin_version: "02.05.00.00".into(),
@@ -2615,7 +2664,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      });
      state
  }
-@@ -733,9 +833,15 @@
+@@ -733,9 +860,15 @@
          .route("/printers", get(list_printers))
          .route("/status/:device_id", get(get_status))
          .route("/ams/:device_id", get(get_ams))
@@ -2631,7 +2680,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
          .with_state(state)
  }
  
-@@ -747,6 +853,36 @@
+@@ -747,6 +880,36 @@
  mod tests {
      use super::*;
  
@@ -2668,7 +2717,43 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      fn sample_status() -> serde_json::Value {
          serde_json::json!({
              "print": {
-@@ -995,6 +1131,15 @@
+@@ -798,6 +961,35 @@
+         assert_eq!(body.cached_devices, vec!["DEV001"]);
+     }
+ 
++    // Live 2026-11-30: a stale cache made each poll re-subscribe, and a subscribe call hung the agent thread.
++    #[tokio::test]
++    async fn stale_subscribed_status_sends_pushall_without_subscribe() {
++        use crate::handle::AgentCommand;
++        let (handle, mut rx) = crate::handle::test_handle_with_receiver();
++        let base = mock_state(HashMap::new());
++        let old = Instant::now() - Duration::from_secs(30);
++        let state = Arc::new(AppState { handle,
++            cache: RwLock::new([("DEVSTALE".to_string(), DeviceStatus { payload: sample_status(), updated_at: old })].into_iter().collect()),
++            subscribed_devices: RwLock::new(["DEVSTALE".to_string()].into_iter().collect()), printers: Vec::new(),
++            started_at: Instant::now(), plugin_version: base.plugin_version.clone(), camera: Default::default() });
++        let server = axum_test::TestServer::new(router(state)).unwrap();
++        for _ in 0..2 {
++            let resp = tokio::time::timeout(Duration::from_secs(2), server.get("/status/DEVSTALE")).await
++                .expect("status waited for the agent thread");
++            resp.assert_status_ok();
++            assert_eq!(resp.json::<serde_json::Value>()["print"]["gcode_state"], "RUNNING");
++        }
++        let mut pushalls = 0;
++        while let Ok(Some(cmd)) = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
++            match cmd {
++                AgentCommand::SendMessage { json, reply, .. } => { assert!(json.contains("pushall")); pushalls += 1; let _ = reply.send(Ok(0)); }
++                AgentCommand::SubscribeAndPushall { .. } => panic!("status subscribed again"),
++                _ => {}
++            }
++        }
++        assert_eq!(pushalls, 1, "pushall is rate limited");
++    }
++
+     #[tokio::test]
+     async fn status_returns_cached() {
+         let mut devices = HashMap::new();
+@@ -995,6 +1187,15 @@
      }
  
      #[tokio::test]
@@ -2684,7 +2769,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      async fn nonexistent_route_returns_404() {
          let state = mock_state(HashMap::new());
          let app = router(state);
-@@ -1028,3 +1173,19 @@
+@@ -1028,3 +1229,19 @@
          assert_eq!(body["print"]["mc_percent"], 0);
      }
  }

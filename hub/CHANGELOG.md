@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.52.4
+
+- Bridge: `/status` of a subscribed printer no longer subscribes again when the cached report is older than 10 s. It returns the cached report and sends a plain pushall, at most once per minute. Only a printer that sent nothing for 3 minutes is subscribed again. Live 3.52.3 logged "agent thread stuck in a plugin call command=subscribe_and_pushall" before each run of status timeouts: the H2S reports only every 10 to 20 s while printing, so almost every poll re-subscribed, and after some minutes one subscribe call did not return.
+
 ## 3.52.3
 
 - Bridge logs which vendor plugin call blocks the daemon's agent thread: "agent thread stuck in a plugin call" after 10 s (with the command name), and "slow agent command" for calls over 5 s. `/health` of the daemon reports `agent_busy_secs`. Live 3.52.2 showed no MQTT reconnect before the status timeouts, and the daemon logged nothing while `/status` timed out, which fits an agent thread that never returned from a plugin call.
