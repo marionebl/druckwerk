@@ -45,9 +45,10 @@ function still(p, big) {
     s = { holder, img, text, running: false, url: p.camera_url, pause: big ? 2000 : 10000, saved: 0 };
     stills.set(key, s);
     // The cloud camera can take minutes after a bridge restart. The placeholder says so instead of loading forever.
+    // One timer per camera for the page's life: it ends with the first frame.
     const since = Date.now();
     const wait = setInterval(() => {
-      if (!holder.isConnected || holder.classList.contains('ok')) { clearInterval(wait); return; }
+      if (holder.classList.contains('ok')) { clearInterval(wait); return; }
       const sec = Math.round((Date.now() - since) / 1000);
       if (sec >= 15) text.textContent = `No camera image yet. Still trying (${sec < 60 ? sec + ' s' : Math.floor(sec / 60) + ' min'}).`;
     }, 1000);
