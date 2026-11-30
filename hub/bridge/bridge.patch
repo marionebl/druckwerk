@@ -2231,8 +2231,51 @@ diff -ruN -x tests -x target a/src/ffi.rs b/src/ffi.rs
      pub fn bambu_shim_load_error() -> *const c_char;
 diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
 --- a/src/handle.rs	2026-11-30 18:06:59.477386128 +0000
-+++ b/src/handle.rs	2026-11-30 18:06:59.484024781 +0000
-@@ -40,6 +40,13 @@
++++ b/src/handle.rs	2026-11-30 19:08:37.974836138 +0000
+@@ -6,14 +6,40 @@
+ //! oneshot channels. This avoids blocking the tokio runtime and eliminates
+ //! lock contention — `/health` and `/ping` never wait for long MQTT queries.
+ 
+-use std::sync::Arc;
+-use std::time::Duration;
++use std::sync::{Arc, Mutex};
++use std::time::{Duration, Instant};
+ 
+ use tokio::sync::{mpsc, oneshot};
+ 
+ use crate::agent::{BambuAgent, PrintRequest, PrintResult};
+ use crate::callbacks::{CallbackState, MqttMessage};
+ 
++/// The command the agent thread runs now and since when. Every command makes blocking calls into the vendor
++/// plugin; one that never returns stalls status, drains and camera mints, while /health still answers.
++pub static BUSY: Mutex<Option<(&'static str, Instant)>> = Mutex::new(None);
++
++/// Seconds the current agent command has run, 0 when idle.
++pub fn busy_secs() -> u64 {
++    BUSY.lock().unwrap().map_or(0, |(_, t)| t.elapsed().as_secs())
++}
++
++fn watch_agent_thread() {
++    let mut warned: Option<Instant> = None;
++    loop {
++        std::thread::sleep(Duration::from_secs(5));
++        let cur = *BUSY.lock().unwrap();
++        match cur {
++            Some((name, t)) if t.elapsed() >= Duration::from_secs(10) => {
++                if warned.map_or(true, |w| w != t) {
++                    tracing::warn!(command = name, secs = t.elapsed().as_secs(), "agent thread stuck in a plugin call");
++                    warned = Some(t);
++                }
++            }
++            _ => {}
++        }
++    }
++}
++
+ // ---------------------------------------------------------------------------
+ // Command enum
+ // ---------------------------------------------------------------------------
+@@ -40,6 +66,13 @@
      CancelPrint {
          reply: oneshot::Sender<()>,
      },
@@ -2246,7 +2289,7 @@ diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
  }
  
  // ---------------------------------------------------------------------------
-@@ -116,6 +123,24 @@
+@@ -116,6 +149,24 @@
          rx.await.map_err(|_| "agent thread dropped reply".to_string())?
      }
  
@@ -2271,17 +2314,69 @@ diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
      /// Cancel the current in-flight print upload.
      ///
      /// Sets the atomic cancel flag so the C++ upload loop aborts, and also
-@@ -212,6 +237,9 @@
+@@ -162,6 +213,11 @@
+     let (tx, mut rx) = mpsc::channel::<AgentCommand>(64);
+ 
+     std::thread::Builder::new()
++        .name("agent-watch".into())
++        .spawn(watch_agent_thread)
++        .expect("failed to spawn agent watch thread");
++
++    std::thread::Builder::new()
+         .name("bambu-agent".into())
+         .spawn(move || {
+             // Sync initial connection state
+@@ -183,6 +239,16 @@
+                     .server_connected
+                     .store(connected, std::sync::atomic::Ordering::SeqCst);
+ 
++                let name = match &cmd {
++                    AgentCommand::DrainMessages { .. } => "drain",
++                    AgentCommand::SubscribeAndPushall { .. } => "subscribe_and_pushall",
++                    AgentCommand::SendMessage { .. } => "send_message",
++                    AgentCommand::StartPrint { .. } => "start_print",
++                    AgentCommand::CancelPrint { .. } => "cancel_print",
++                    AgentCommand::GetCameraUrl { .. } => "get_camera_url",
++                };
++                let began = Instant::now();
++                *BUSY.lock().unwrap() = Some((name, began));
+                 match cmd {
+                     AgentCommand::DrainMessages { reply } => {
+                         let msgs = agent.drain_messages();
+@@ -212,6 +278,15 @@
                          agent.cancel_current_print();
                          let _ = reply.send(());
                      }
 +                    AgentCommand::GetCameraUrl { dev_id, reply } => {
 +                        crate::camera::start_mint(&agent, &dev_id, reply);
 +                    }
++                }
++
++                *BUSY.lock().unwrap() = None;
++                // subscribe_and_pushall waits up to its timeout by design; anything else this slow is news.
++                if began.elapsed() > Duration::from_secs(5) && name != "subscribe_and_pushall" && name != "start_print" {
++                    tracing::warn!(command = name, secs = began.elapsed().as_secs_f32(), "slow agent command");
                  }
  
                  // Sync connection state after each command
-@@ -304,6 +332,12 @@
+@@ -261,6 +336,16 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[test]
++    fn busy_secs_reports_a_stuck_command() {
++        assert_eq!(busy_secs(), 0);
++        *BUSY.lock().unwrap() = Some(("send_message", Instant::now() - Duration::from_secs(12)));
++        let secs = busy_secs();
++        *BUSY.lock().unwrap() = None;
++        assert!(secs >= 12, "busy_secs = {secs}");
++        assert_eq!(busy_secs(), 0);
++    }
+     use std::time::Duration;
+ 
+     #[tokio::test]
+@@ -304,6 +389,12 @@
              vibration_cali: true,
              timelapse: false,
              use_ams: true,
@@ -2328,7 +2423,7 @@ diff -ruN -x tests -x target a/src/main.rs b/src/main.rs
              // Pre-subscribe to all configured printers so the cache is warm
 diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
 --- a/src/server.rs	2026-11-30 18:06:59.477418684 +0000
-+++ b/src/server.rs	2026-11-30 18:09:08.287650270 +0000
++++ b/src/server.rs	2026-11-30 19:08:31.932489134 +0000
 @@ -11,6 +11,9 @@
  //!   GET  /status/:device_id — cached printer status (instant) or live query
  //!   GET  /ams/:device_id    — AMS tray info extracted from cached status
@@ -2356,7 +2451,25 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
          })
      }
  }
-@@ -365,6 +371,32 @@
+@@ -97,6 +103,9 @@
+     pub bridge_version: String,
+     pub api_version: u32,
+     pub plugin_version: String,
++    /// Seconds the agent thread has spent in its current plugin call (0 = idle).
++    #[serde(default)]
++    pub agent_busy_secs: u64,
+ }
+ 
+ #[derive(Serialize, Deserialize)]
+@@ -161,6 +170,7 @@
+         bridge_version: env!("CARGO_PKG_VERSION").into(),
+         api_version: API_VERSION,
+         plugin_version: state.plugin_version.clone(),
++        agent_busy_secs: crate::handle::busy_secs(),
+     })
+ }
+ 
+@@ -365,6 +375,32 @@
      })))
  }
  
@@ -2389,7 +2502,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
  /// POST /print — multipart upload
  ///
  /// Fields:
-@@ -529,7 +561,7 @@
+@@ -529,7 +565,7 @@
  }
  
  /// Get printer status for AMS tray parsing. Checks cache first, then does a live query.
@@ -2398,7 +2511,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      state: &SharedState,
      device_id: &str,
  ) -> Option<serde_json::Value> {
-@@ -594,30 +626,88 @@
+@@ -594,30 +630,93 @@
  // Background cache updater
  // ---------------------------------------------------------------------------
  
@@ -2444,8 +2557,13 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
 +            // The plugin reconnects MQTT by itself; the slicer subscribes its devices again after each connect
 +            // (GUI_App on_server_connected), so the daemon must too or it gets no reports.
 +            let now_connects = crate::callbacks::SERVER_CONNECTS.load(std::sync::atomic::Ordering::SeqCst);
++            // The first connect happens at start, where the warmup subscribes.
 +            if now_connects != connects {
++                let first = now_connects <= 1;
 +                connects = now_connects;
++                if first {
++                    continue;
++                }
 +                for dev in &subs {
 +                    let t0 = Instant::now();
 +                    let r = state.handle.subscribe_and_pushall(dev.clone(), Duration::from_secs(10)).await;
@@ -2489,7 +2607,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
              // Group messages by device_id, keep the best (largest) per device
              let mut best_per_device: HashMap<String, &crate::callbacks::MqttMessage> =
                  HashMap::new();
-@@ -706,6 +796,7 @@
+@@ -706,6 +805,7 @@
              .collect(),
          started_at: Instant::now(),
          plugin_version: "02.05.00.00".into(),
@@ -2497,7 +2615,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      });
      state
  }
-@@ -733,9 +824,15 @@
+@@ -733,9 +833,15 @@
          .route("/printers", get(list_printers))
          .route("/status/:device_id", get(get_status))
          .route("/ams/:device_id", get(get_ams))
@@ -2513,7 +2631,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
          .with_state(state)
  }
  
-@@ -747,6 +844,36 @@
+@@ -747,6 +853,36 @@
  mod tests {
      use super::*;
  
@@ -2542,7 +2660,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
 +            }).await
 +        }
 +        assert!(next_subscribe(&mut rx, Duration::from_millis(2500)).await.is_err(), "subscribed without a reconnect");
-+        crate::callbacks::SERVER_CONNECTS.fetch_add(1, Ordering::SeqCst);
++        crate::callbacks::SERVER_CONNECTS.fetch_add(2, Ordering::SeqCst);
 +        let got = next_subscribe(&mut rx, Duration::from_secs(3)).await.expect("no subscribe after a reconnect");
 +        assert_eq!(got.as_deref(), Some("DEV1"));
 +    }
@@ -2550,7 +2668,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      fn sample_status() -> serde_json::Value {
          serde_json::json!({
              "print": {
-@@ -995,6 +1122,15 @@
+@@ -995,6 +1131,15 @@
      }
  
      #[tokio::test]
@@ -2566,7 +2684,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      async fn nonexistent_route_returns_404() {
          let state = mock_state(HashMap::new());
          let app = router(state);
-@@ -1028,3 +1164,19 @@
+@@ -1028,3 +1173,19 @@
          assert_eq!(body["print"]["mc_percent"], 0);
      }
  }
