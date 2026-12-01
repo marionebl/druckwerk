@@ -1,8 +1,17 @@
 # Changelog
 
-## 3.55.3
+## 3.57.1
 
 - Bridge: status requests (`pushing` messages such as pushall) now go out at MQTT QoS 0, as Bambu Studio sends them. Print commands stay at QoS 1. The 3.55.2 thread dump showed the cause of the `send_message` hangs (live 2026-12-01 20:44 and 20:51 UTC): the daemon's MQTT connection was in CLOSE_WAIT with 35 to 50 KB of unread reports, and every plugin thread waited on a lock. The plugin stopped reading MQTT while a QoS 1 pushall waited for its receipt, and the broker then closed the connection.
+## 3.57.0 (unreleased)
+
+- The plate check asks the vision model for the build plate too, in the same call and frame: it reads the printed plate name first, then the surface. When it is sure (confidence high) the plate is stored for the printer, so a job sliced for another plate waits instead of starting. A medium or low answer changes nothing.
+- A "Detect" button next to the plate select on the printer page does the same on demand and shows what it found. New route `POST /api/printers/{serial}/plate/detect`.
+
+## 3.56.0 (unreleased)
+
+- A waiting job shows whether the build plate of the printer is the one it was sliced for: a check mark when it matches, the warning colour and the "Wrong plate" pill when it does not, grey when the plate of the printer is not set. The job page says the same in its Start card.
+- On a mismatch, "Reslice for <plate>" opens New print, slices the old quality for the plate of the printer by itself, queues the result in the old job's place and then cancels the old job. A failed step leaves the old job as it is.
 
 ## 3.55.2
 

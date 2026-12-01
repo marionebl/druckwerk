@@ -752,6 +752,15 @@ class H(BaseHTTPRequestHandler):
                 raise Err(400, "plate must be one of: " + ", ".join(PLATES))
             PRINTERS[r.group(1)]["plate"] = b["plate"]
             return ok({"plate": b["plate"]})
+        r = re.fullmatch(r"api/printers/([^/]+)/plate/detect", path)
+        if r and m == "POST":
+            if r.group(1) not in visible(ident):
+                raise Err(404, "no such printer")
+            if not admin:
+                raise Err(403, "rule: only an admin of the printer can detect its build plate")
+            PRINTERS[r.group(1)]["plate"] = "Textured PEI Plate"
+            return ok({"plate": "Textured PEI Plate", "confidence": "high", "reason": "The plate is marked as a textured PEI plate.",
+                       "set": True, "image": "media-source://media_source/local/druckwerk/autostart-mock.jpg"})
         r = re.fullmatch(r"api/printers/([^/]+)/(start-next|start)", path)
         if r and m == "POST":
             s, b = r.group(1), J()

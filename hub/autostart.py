@@ -2,7 +2,7 @@
 
 It waits while a condition is unmet (printer busy, AMS drying, nozzle, filament or build plate mismatch) and says why on
 the job (auto_wait). Before a print it takes a fresh camera frame and asks a vision model (a Home Assistant AI task)
-whether the plate is empty. Any answer but "empty", or an error, holds the job (auto_hold), asks the printer's admins
+whether the plate is empty and which kind of build plate it is (stored when the model is sure). Any answer but "empty", or an error, holds the job (auto_hold), asks the printer's admins
 once and checks the plate again every 5 minutes. A failed start holds the job until a person acts.
 """
 import http.client
@@ -24,6 +24,8 @@ LIGHT_SETTLE = 3  # seconds for the camera's exposure after the chamber light co
 RECHECK_EVERY = 300  # seconds between plate checks while the plate is taken or the model is unsure
 BED_NAMES = {"cool_plate": "Cool Plate", "eng_plate": "Engineering Plate", "hot_plate": "High Temp Plate",
              "textured_plate": "Textured PEI Plate", "supertack_plate": "Supertack Plate"}
+PLATE_TYPES = {"textured_pei": "Textured PEI Plate", "high_temp": "High Temp Plate", "cool_plate": "Cool Plate",
+               "engineering": "Engineering Plate", "supertack": "Supertack Plate"}  # the model's answer -> the registry's name
 PROMPT = (
     "This is a frame from the chamber camera of a 3D printer, taken just before a new print starts. Decide if the "
     "build plate (the flat sheet on the bed) is free of objects that the nozzle or the new print could hit. Only "
@@ -32,10 +34,21 @@ PROMPT = (
     "marks, residue, scratches, reflections and the logo or grid printed on the sheet: answer empty when that is all "
     "there is. Answer not_empty when you see an object of print size on the plate. Answer unsure only when a part of "
     "the plate large enough to hide such an object cannot be seen (too dark, covered, out of frame); a slightly "
-    "blurred or partly hidden edge alone is not a reason.")
+    "blurred or partly hidden edge alone is not a reason. Also say which kind of build plate this is. First read the "
+    "printed plate name or marking on the sheet (often near an edge or corner), then judge the surface. "
+    "Textured PEI has a pebbled, powder-coated grain that sparkles with many tiny highlights; a smooth PEI sheet "
+    "(marked smooth or high temp) is high_temp. Cool, engineering and supertack plates are told apart by their printed "
+    "name. Give the confidence high only when you read the name, or for the unmistakable textured PEI grain; a smooth "
+    "sheet without a readable name is medium at most. Answer unsure when neither the name nor the surface decides it.")
 STRUCTURE = {
     "plate": {"description": "empty, not_empty or unsure", "required": True,
               "selector": {"select": {"options": ["empty", "not_empty", "unsure"]}}},
+    "plate_type": {"description": "the kind of build plate on the bed", "required": True,
+                   "selector": {"select": {"options": list(PLATE_TYPES) + ["unsure"]}}},
+    "plate_confidence": {"description": "how sure you are of plate_type", "required": True,
+                         "selector": {"select": {"options": ["high", "medium", "low"]}}},
+    "plate_reason": {"description": "one short sentence: the printed name you read, or what the surface looks like", "required": True,
+                     "selector": {"text": {}}},
     "reason": {"description": "one short sentence on what you see on the plate", "required": True, "selector": {"text": {}}},
 }
 
@@ -112,6 +125,7 @@ class AutoStart:
         check = None
         if job.get("kind") != "dry":
             check = self.plate_check(serial)
+            self.apply_plate(serial, check)
             if check["result"] != "empty":
                 return self.hold(serial, job, "Plate check: %s: %s" % (check["result"].replace("_", " "), check["reason"]), check,
                                  recheck_at=self.app.clock() + RECHECK_EVERY)
@@ -198,7 +212,7 @@ class AutoStart:
 
     # -- plate check --
     def plate_check(self, serial):
-        """{result: empty|not_empty|unsure|error, reason, at, image}; image is the frame's media source id."""
+        """{result: empty|not_empty|unsure|error, reason, at, image, plate_type, plate_confidence, plate_reason}; image is the frame's media source id."""
         at = self.app.clock()
         try:
             try:  # a dark chamber gives "unsure"; the light is on during a print anyway
@@ -223,9 +237,22 @@ class AutoStart:
                 "attachments": [{"media_content_id": image, "media_content_type": "image/jpeg"}]}, response=True)
             data = ((answer or {}).get("service_response") or {}).get("data") or {}
             result = data.get("plate") if data.get("plate") in ("empty", "not_empty", "unsure") else "unsure"
-            return {"result": result, "reason": str(data.get("reason") or "no reason given")[:300], "at": at, "image": image}
+            conf = data.get("plate_confidence") if data.get("plate_confidence") in ("high", "medium", "low") else "low"
+            return {"result": result, "reason": str(data.get("reason") or "no reason given")[:300], "at": at, "image": image,
+                    "plate_type": PLATE_TYPES.get(data.get("plate_type")), "plate_confidence": conf,
+                    "plate_reason": str(data.get("plate_reason") or "no reason given")[:300]}
         except Exception as e:  # noqa: BLE001 - no answer is not an empty plate
             return {"result": "error", "reason": str(e) or e.__class__.__name__, "at": at, "image": None}
+
+    def apply_plate(self, serial, check):
+        """Store the detected plate in the registry when the model is sure (True then). A medium or low guess leaves it as it is."""
+        plate = check.get("plate_type")
+        if plate and check.get("plate_confidence") == "high":
+            if (self.app.registry.get(serial) or {}).get("plate_type") != plate:
+                self.app.registry.set_plate(serial, plate)
+                log("%s: the camera shows the %s (%s)" % (serial, plate, check.get("plate_reason")))
+            return True
+        return False
 
     def frame(self, serial):
         """A camera frame taken after this call began, as JPEG bytes."""

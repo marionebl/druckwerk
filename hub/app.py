@@ -1577,6 +1577,17 @@ class App:
         self.registry.set_plate(serial, plate)
         return {"plate": plate}
 
+    def post_printer_plate_detect(self, h, m, q, c):
+        serial = m.group(1)
+        self.printer_access(c, serial)
+        if self.access.role(c, serial) != "admin":
+            raise Forbidden("rule: only an admin of the printer can detect its build plate")
+        check = self.autostart.plate_check(serial)
+        if check["result"] == "error":
+            raise RuntimeError(check["reason"])
+        return {"plate": check["plate_type"], "confidence": check["plate_confidence"], "reason": check["plate_reason"],
+                "set": self.autostart.apply_plate(serial, check), "image": check["image"]}
+
     def post_drying_stop(self, h, m, q, c):
         serial = m.group(1)
         self.printer_access(c, serial)
@@ -2115,6 +2126,7 @@ class App:
             ("POST", r"/api/printers/([^/]+)/drying/stop", w(self.post_drying_stop)),
             ("POST", r"/api/printers/([^/]+)/light", w(self.post_printer_light)),
             ("POST", r"/api/printers/([^/]+)/plate", w(self.post_printer_plate)),
+            ("POST", r"/api/printers/([^/]+)/plate/detect", w(self.post_printer_plate_detect)),
             ("POST", r"/api/jobs", self.post_job),
             ("GET", r"/api/jobs/" + JOB_ID, self.get_slice),
             ("POST", r"/api/jobs/" + JOB_ID + r"/gcode", self.slicer_job(self.s.post_gcode, self.check_gcode)),
