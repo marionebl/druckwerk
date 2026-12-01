@@ -6,7 +6,7 @@ import { statusPill, isPrinting, hmsBanners, amsBlock, temps, timeLeft, finishAt
 import { stepsView, watchStart } from './progress.js';
 import { gcodePreview } from './preview.js';
 import { entry } from './history.js';
-import { jobRow, startLines, platePicker, PLATES } from './jobrow.js';
+import { jobRow, startLines, platePicker, plateForStart, PLATES } from './jobrow.js';
 
 export async function mount(ctx, root, [serial]) {
   if (!ctx.me.setup_done && !ctx.isAdmin()) {
@@ -431,11 +431,11 @@ function startNext(ctx, p, mine, refresh, printers) {
   const sure = h('input', { type: 'checkbox', id: 'plate-clear', checked: plateOk.has(p.serial) });
   const steps = h('div');  // the steps of the start while the request runs
   const ready = () => sure.checked && pick.ok() && !isPrinting(p);
-  const pick = platePicker(next.bed, p.plate || plateChosen.get(p.serial), () => { plateChosen.set(p.serial, pick.sel.value); go.disabled = !ready(); });
+  const pick = platePicker(next.bed, plateChosen.has(p.serial) ? plateChosen.get(p.serial) : p.plate, plateChosen.has(p.serial) ? !!plateChosen.get(p.serial) : p.plate_manual, () => { plateChosen.set(p.serial, pick.sel.value); go.disabled = !ready(); });
   const go = btn([icon('check', 18), `Start “${next.name || next.source}”`], async () => {
     if (!ready()) return;
     const stop = watchStart(p.serial, steps);
-    const done = await attempt(() => api.startNext(p.serial, pick.sel.value), 'Starting the next job');
+    const done = await attempt(async () => api.startNext(p.serial, await plateForStart(p.serial, pick.sel.value, p.plate_manual)), 'Starting the next job');
     stop();
     if (done) { sure.checked = false; plateOk.delete(p.serial); plateChosen.delete(p.serial); refresh(); }
   }, 'primary', { disabled: !ready() });
@@ -452,21 +452,28 @@ function startNext(ctx, p, mine, refresh, printers) {
       isPrinting(p) && h('small', null, 'The printer is busy.')));
 }
 
-// The plate in the printer: the printer does not report it, so a person sets it. The line keeps its height with or without the select.
+// The plate in the printer. The camera tells it before every start; a plate chosen here overrides the camera until
+// "Camera" is chosen again. The line keeps its height with or without the select.
 function plateLine(ctx, p, refresh) {
-  const sel = ctx.canManage(p.serial) && h('select', { id: 'plate-set', 'aria-label': 'Build plate', style: 'margin-left:8px' },
-    !p.plate && h('option', { value: '' }, 'Choose…'), PLATES.map((x) => h('option', { value: x, selected: x === p.plate }, x)));
-  if (sel) sel.addEventListener('change', async () => { if (sel.value && await attempt(() => api.setPlate(p.serial, sel.value), 'Build plate saved')) refresh(); });
+  const sel = ctx.canManage(p.serial) && h('select', { id: 'plate-set', 'aria-label': 'Build plate', style: 'margin-right:8px' },
+    h('option', { value: '', selected: !p.plate_manual }, 'Camera'), PLATES.map((x) => h('option', { value: x, selected: p.plate_manual && x === p.plate }, x)));
+  if (sel) sel.addEventListener('change', async () => {
+    if (await attempt(() => api.setPlate(p.serial, sel.value || null), sel.value ? 'Build plate saved' : 'The camera decides the build plate')) refresh();
+  });
   // The camera can tell the plate; the button is always there so the line does not move while it works.
-  const detect = ctx.canManage(p.serial) && h('button', { class: 'btn', id: 'plate-detect', style: 'margin-left:8px' }, 'Detect');
+  const detect = ctx.canManage(p.serial) && h('button', { class: 'btn', id: 'plate-detect' }, 'Detect');
   if (detect) detect.addEventListener('click', async () => {
     detect.disabled = true;
     const r = await attempt(() => api.detectPlate(p.serial));
     detect.disabled = false;
     if (!r) return;
-    if (r.set) { toast('Detected ' + r.plate, 'ok'); refresh(); } else toast('Not sure: ' + r.reason, 'error');
+    if (r.set) { toast('Detected ' + r.plate, 'ok'); refresh(); } else if (p.plate_manual && r.confidence === 'high') toast('The camera sees the ' + r.plate + '; the plate is set by hand.', 'ok');
+    else toast('Not sure: ' + r.reason, 'error');
   });
-  return h('div', { class: 'row', style: 'margin-top:8px;gap:0;min-height:36px' }, h('small', { class: 'muted', id: 'plate-installed' }, 'Build plate: ' + (p.plate || 'Not set')), sel, detect);
+  // The text always has room for two lines (the override text wraps on a phone), so the line does not change height.
+  const text = 'Build plate: ' + (p.plate || 'Not set') + (p.plate_manual ? ' · set by hand (overrides the camera)' : p.plate ? ' · camera' : '');
+  return h('div', { style: 'margin-top:8px' }, h('small', { class: 'muted', id: 'plate-installed', style: 'display:block;min-height:3em' }, text),
+    h('div', { class: 'row', style: 'gap:0;min-height:36px' }, sel, detect));
 }
 
 function draw(ctx, body, { camHost, model, recent }, p, mine, refresh, printers, jobs) {

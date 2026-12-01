@@ -748,19 +748,23 @@ class H(BaseHTTPRequestHandler):
                 raise Err(404, "no such printer")
             if not admin:
                 raise Err(403, "rule: only an admin of the printer can set its build plate")
-            if b.get("plate") not in PLATES:
+            if b.get("plate") is not None and b.get("plate") not in PLATES:
                 raise Err(400, "plate must be one of: " + ", ".join(PLATES))
-            PRINTERS[r.group(1)]["plate"] = b["plate"]
-            return ok({"plate": b["plate"]})
+            if b.get("plate") is not None:
+                PRINTERS[r.group(1)]["plate"] = b["plate"]
+            PRINTERS[r.group(1)]["plate_manual"] = b.get("plate") is not None
+            return ok({"plate": PRINTERS[r.group(1)]["plate"], "plate_manual": b.get("plate") is not None})
         r = re.fullmatch(r"api/printers/([^/]+)/plate/detect", path)
         if r and m == "POST":
             if r.group(1) not in visible(ident):
                 raise Err(404, "no such printer")
             if not admin:
                 raise Err(403, "rule: only an admin of the printer can detect its build plate")
-            PRINTERS[r.group(1)]["plate"] = "Textured PEI Plate"
+            manual = PRINTERS[r.group(1)].get("plate_manual")
+            if not manual:
+                PRINTERS[r.group(1)]["plate"] = "Textured PEI Plate"
             return ok({"plate": "Textured PEI Plate", "confidence": "high", "reason": "The plate is marked as a textured PEI plate.",
-                       "set": True, "image": "media-source://media_source/local/druckwerk/autostart-mock.jpg"})
+                       "set": not manual, "image": "media-source://media_source/local/druckwerk/autostart-mock.jpg"})
         r = re.fullmatch(r"api/printers/([^/]+)/(start-next|start)", path)
         if r and m == "POST":
             s, b = r.group(1), J()
@@ -781,10 +785,10 @@ class H(BaseHTTPRequestHandler):
             if b.get("plate_clear") is not True:
                 raise Err(409, "confirm that the plate is clear")
             if b.get("plate") in PLATES:
-                PRINTERS[s]["plate"] = b["plate"]
+                PRINTERS[s].update(plate=b["plate"], plate_manual=True)
             want, have = nxt.get("bed"), PRINTERS[s].get("plate")
             if want and not have:
-                raise Err(409, "Set the build plate of this printer first: this job is sliced for the %s." % want)
+                raise Err(409, "The camera could not tell the build plate (no reason given). Choose the plate to override.")
             if want and want != have:
                 raise Err(409, "This job is sliced for the %s; the printer has the %s." % (want, have))
             nxt.update(state="printing", printer=s, started_at=NOW())

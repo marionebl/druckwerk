@@ -85,6 +85,8 @@ class Registry:
         entry["pause_entities"] = pause
         entry["nozzles"] = check_nozzles(fields.get("nozzles"))
         with self.lock:
+            old = self.printers.get(serial) or {}  # a config save must not end the override; a changed plate starts one
+            entry["plate_manual"] = bool(entry["plate_type"]) and (old.get("plate_manual") is True or entry["plate_type"] != old.get("plate_type"))
             self.printers[serial] = entry
             write_json(self.path, self.printers)
             if serial in self.removed:
@@ -92,14 +94,17 @@ class Registry:
                 write_json(self.removed_path, self.removed)
         return dict(entry, serial=serial)
 
-    def set_plate(self, serial, plate):
-        """The build plate in the printer; the other fields stay."""
-        if plate not in PLATES:
+    def set_plate(self, serial, plate, manual=True):
+        """The build plate in the printer; the other fields stay. A plate a person set (manual) overrides the camera;
+        plate None ends the override and keeps the last plate until the camera sees one."""
+        if plate is not None and plate not in PLATES:
             raise ValueError("plate must be one of: " + ", ".join(PLATES))
         with self.lock:
             if serial not in self.printers:
                 raise ValueError("unknown printer")
-            self.printers[serial]["plate_type"] = plate
+            if plate is not None:
+                self.printers[serial]["plate_type"] = plate
+            self.printers[serial]["plate_manual"] = bool(manual) and plate is not None
             write_json(self.path, self.printers)
 
     def set_owner(self, serial, user_id):
@@ -126,10 +131,15 @@ class Registry:
 
     def get(self, serial):
         entry = self.printers.get(serial)
-        return dict(entry, serial=serial) if entry else None
+        return self._view(serial, entry) if entry else None
 
     def all(self):
-        return [dict(v, serial=k) for k, v in self.printers.items()]
+        return [self._view(k, v) for k, v in self.printers.items()]
+
+    @staticmethod
+    def _view(serial, entry):
+        # plate_manual is missing in a file written before the override existed: that means the camera decides.
+        return dict(entry, serial=serial, plate_manual=entry.get("plate_manual") is True)
 
     def entities(self, serial):
         """vendor-integration sensor ids for a printer, from its entity prefix."""

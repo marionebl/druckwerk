@@ -1360,19 +1360,37 @@ def check_plate_match(page, base, ident, go):
 
 
 def check_plate_detect(page, base, ident, go):
-    """Detect asks the camera for the plate: the select shows the answer and the line keeps its height."""
+    """The plate select starts at Camera; a chosen plate overrides the camera (Detect then only reports) until Camera is chosen
+    again; Detect stores what the camera sees. The line keeps its height."""
     if ident != "admin":
         return
     page.evaluate("p => fetch('api/printers/%s/plate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ plate: p }) })" % H2S, "High Temp Plate")
     fresh(page, f"{base}/?as={ident}#/printers/{H2S}")
     page.wait_for_selector("#plate-set")
+    assert page.locator("#plate-set option").first.text_content() == "Camera", "the first option is Camera"
     assert page.locator("#plate-set").input_value() == "High Temp Plate"
-    button = page.locator("#plate-detect")
-    height = page.locator("#plate-installed").locator("xpath=..").bounding_box()["height"]
+    assert page.locator("#plate-installed").text_content() == "Build plate: High Temp Plate · set by hand (overrides the camera)", page.locator("#plate-installed").text_content()
+    button, line = page.locator("#plate-detect"), page.locator("#plate-installed").locator("xpath=..")
+    height = line.bounding_box()["height"]
+    button.click()  # an override: the camera reports, the plate stays
+    page.wait_for_selector("text=the plate is set by hand")
+    assert page.locator("#plate-set").input_value() == "High Temp Plate"
+    page.locator("#plate-set").select_option("")  # Camera ends the override and keeps the plate
+    page.wait_for_function("document.querySelector('#plate-installed').textContent === 'Build plate: High Temp Plate · camera'", timeout=5000)
+    assert page.locator("#plate-set").input_value() == ""
     button.click()
-    page.wait_for_function("document.querySelector('#plate-set').value === 'Textured PEI Plate'", timeout=5000)
-    assert "Detected Textured PEI Plate" in page.locator("body").inner_text(), "no toast with the result"
-    assert button.is_enabled() and abs(page.locator("#plate-installed").locator("xpath=..").bounding_box()["height"] - height) < 0.5
+    page.wait_for_function("document.querySelector('#plate-installed').textContent === 'Build plate: Textured PEI Plate · camera'", timeout=5000)
+    assert page.locator("#plate-set").input_value() == "" and "Detected Textured PEI Plate" in page.locator("body").inner_text(), "no toast with the result"
+    assert button.is_enabled(), "detect stays disabled"
+    assert abs(line.bounding_box()["height"] - height) < 0.5, (line.bounding_box()["height"], height)
+    go("#/queue", ".job")  # the start dialog: no plate to choose first, the camera line and the Camera option
+    page.locator(".job", has_text="Cable clips for the desk").get_by_role("button", name="Start", exact=True).click()
+    dialog = page.locator("[data-plate-select]")
+    dialog.wait_for()
+    assert page.locator("[data-plate-camera]").text_content() == "The camera checks the build plate before the start."
+    assert dialog.locator("option").first.text_content() == "Camera" and dialog.input_value() == ""
+    page.keyboard.press("Escape")
+    page.evaluate("p => fetch('api/printers/%s/plate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ plate: p }) })" % H2S, "High Temp Plate")
 
 
 P9 = {"double": check_double_submit, "usercache": check_user_switch, "leave": check_engine_leave, "fresh": check_fresh_keeps_plate,
@@ -1464,6 +1482,9 @@ def walk(page, ident, base, shot, inject):
         page.locator("#plate-clear").check()
         assert not btn.is_disabled()
         shot("printer-idle-start-armed")
+        card = page.locator("section.card", has=page.locator("#plate-clear"))
+        assert card.locator("[data-plate-camera]").text_content() == "The camera checks the build plate before the start."
+        assert card.locator("[data-plate-select] option").first.text_content() == "Camera" and card.locator("[data-plate-select]").input_value() == ""
         assert page.locator("section.card h2", has_text="Start next").count() == 1, "queued job: start card is shown"
     if ident == "admin":
         go("#/printers/FAKE-X1C-0003", ".hms")
