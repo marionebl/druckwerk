@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.57.0 (unreleased)
+
+- The plate check asks the vision model for the build plate too, in the same call and frame: it reads the printed plate name first, then the surface. When it is sure (confidence high) the plate is stored for the printer, so a job sliced for another plate waits instead of starting. A medium or low answer changes nothing.
+- A "Detect" button next to the plate select on the printer page does the same on demand and shows what it found. New route `POST /api/printers/{serial}/plate/detect`.
 ## 3.56.0 (unreleased)
 
 - A waiting job shows whether the build plate of the printer is the one it was sliced for: a check mark when it matches, the warning colour and the "Wrong plate" pill when it does not, grey when the plate of the printer is not set. The job page says the same in its Start card.

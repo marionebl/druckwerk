@@ -1359,10 +1359,26 @@ def check_plate_match(page, base, ident, go):
         setplate("High Temp Plate")
 
 
+def check_plate_detect(page, base, ident, go):
+    """Detect asks the camera for the plate: the select shows the answer and the line keeps its height."""
+    if ident != "admin":
+        return
+    page.evaluate("p => fetch('api/printers/%s/plate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ plate: p }) })" % H2S, "High Temp Plate")
+    fresh(page, f"{base}/?as={ident}#/printers/{H2S}")
+    page.wait_for_selector("#plate-set")
+    assert page.locator("#plate-set").input_value() == "High Temp Plate"
+    button = page.locator("#plate-detect")
+    height = page.locator("#plate-installed").locator("xpath=..").bounding_box()["height"]
+    button.click()
+    page.wait_for_function("document.querySelector('#plate-set').value === 'Textured PEI Plate'", timeout=5000)
+    assert "Detected Textured PEI Plate" in page.locator("body").inner_text(), "no toast with the result"
+    assert button.is_enabled() and abs(page.locator("#plate-installed").locator("xpath=..").bounding_box()["height"] - height) < 0.5
+
+
 P9 = {"double": check_double_submit, "usercache": check_user_switch, "leave": check_engine_leave, "fresh": check_fresh_keeps_plate,
       "restart": check_restart_reloads, "offlinetext": check_offline_text, "upload": check_upload_retry, "variant": check_variant_preview,
       "cover": check_cover_same_origin, "stalekey": check_stale_keyboard, "dryfocus": check_dry_focus, "route": check_route_table,
-      "histtimer": check_history_timer, "evict": check_cache_eviction, "stl": check_stl_trailing, "gl": check_paint_contexts, "phone": check_phone_layout, "platematch": check_plate_match}
+      "histtimer": check_history_timer, "evict": check_cache_eviction, "stl": check_stl_trailing, "gl": check_paint_contexts, "phone": check_phone_layout, "platematch": check_plate_match, "platedetect": check_plate_detect}
 
 
 def walk(page, ident, base, shot, inject):

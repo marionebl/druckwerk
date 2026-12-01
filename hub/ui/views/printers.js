@@ -457,7 +457,16 @@ function plateLine(ctx, p, refresh) {
   const sel = ctx.canManage(p.serial) && h('select', { id: 'plate-set', 'aria-label': 'Build plate', style: 'margin-left:8px' },
     !p.plate && h('option', { value: '' }, 'Choose…'), PLATES.map((x) => h('option', { value: x, selected: x === p.plate }, x)));
   if (sel) sel.addEventListener('change', async () => { if (sel.value && await attempt(() => api.setPlate(p.serial, sel.value), 'Build plate saved')) refresh(); });
-  return h('div', { class: 'row', style: 'margin-top:8px;gap:0;min-height:36px' }, h('small', { class: 'muted', id: 'plate-installed' }, 'Build plate: ' + (p.plate || 'Not set')), sel);
+  // The camera can tell the plate; the button is always there so the line does not move while it works.
+  const detect = ctx.canManage(p.serial) && h('button', { class: 'btn', id: 'plate-detect', style: 'margin-left:8px' }, 'Detect');
+  if (detect) detect.addEventListener('click', async () => {
+    detect.disabled = true;
+    const r = await attempt(() => api.detectPlate(p.serial));
+    detect.disabled = false;
+    if (!r) return;
+    if (r.set) { toast('Detected ' + r.plate, 'ok'); refresh(); } else toast('Not sure: ' + r.reason, 'error');
+  });
+  return h('div', { class: 'row', style: 'margin-top:8px;gap:0;min-height:36px' }, h('small', { class: 'muted', id: 'plate-installed' }, 'Build plate: ' + (p.plate || 'Not set')), sel, detect);
 }
 
 function draw(ctx, body, { camHost, model, recent }, p, mine, refresh, printers, jobs) {
