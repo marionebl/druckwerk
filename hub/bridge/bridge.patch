@@ -137,7 +137,7 @@ diff -ruN -x tests -x target a/Cargo.toml b/Cargo.toml
  cc = "1"
 diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
 --- a/shim/shim.cpp	2026-11-30 18:06:59.477260876 +0000
-+++ b/shim/shim.cpp	2026-11-30 18:06:59.484024781 +0000
++++ b/shim/shim.cpp	2026-12-01 18:30:25.263366292 +0000
 @@ -8,7 +8,10 @@
   * The library is loaded at runtime via dlopen — no compile-time linking needed.
   */
@@ -149,40 +149,44 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
  #include <dlfcn.h>
  #include <functional>
  #include <map>
-@@ -102,6 +105,8 @@
+@@ -102,6 +105,9 @@
  typedef int (*fn_send_message_to_printer)(void*, std::string, std::string, int, int);
  typedef int (*fn_start_subscribe)(void*, std::string);
  typedef int (*fn_start_print)(void*, PrintParams, OnUpdateStatusFn, WasCancelledFn, OnWaitFn);
++typedef int (*fn_refresh_connection)(void*);
 +typedef int (*fn_get_camera_url)(void*, std::string, std::function<void(std::string)>);
 +typedef void (*fn_install_device_cert)(void*, std::string, bool);
  
  // ---------------------------------------------------------------------------
  // Resolved function pointers
-@@ -133,6 +138,10 @@
+@@ -133,6 +139,11 @@
  static fn_send_message_to_printer   fp_send_msg_printer = nullptr;
  static fn_start_subscribe           fp_start_sub = nullptr;
  static fn_start_print               fp_start_print = nullptr;
 +// Optional (camera support): resolved separately so that a plugin without this
 +// symbol neither breaks the core 24 nor changes their resolved/expected counts.
 +static fn_get_camera_url            fp_get_camera_url = nullptr;
++static fn_refresh_connection        fp_refresh_connection = nullptr;
 +static fn_install_device_cert       fp_install_device_cert = nullptr;
  
  // ---------------------------------------------------------------------------
  // Helper
-@@ -192,6 +201,12 @@
+@@ -192,6 +203,14 @@
      fp_start_sub       = load_fn<fn_start_subscribe>("bambu_network_start_subscribe");
      fp_start_print     = load_fn<fn_start_print>("bambu_network_start_print");
  
 +    // Optional symbols: not counted in resolved/expected, never fatal.
 +    fp_get_camera_url = reinterpret_cast<fn_get_camera_url>(
 +        dlsym(g_lib, "bambu_network_get_camera_url"));
++    fp_refresh_connection = reinterpret_cast<fn_refresh_connection>(
++        dlsym(g_lib, "bambu_network_refresh_connection"));
 +    fp_install_device_cert = reinterpret_cast<fn_install_device_cert>(
 +        dlsym(g_lib, "bambu_network_install_device_cert"));
 +
      // All core functions must resolve — fail early rather than segfault later.
      if (!fp_create_agent || !fp_destroy_agent || !fp_change_user ||
          !fp_connect_server || !fp_start || !fp_set_machine ||
-@@ -204,6 +219,18 @@
+@@ -204,6 +223,28 @@
      return 0;
  }
  
@@ -194,6 +198,16 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
 +    return 0;
 +}
 +
++int bambu_shim_has_refresh_connection() {
++    return fp_refresh_connection ? 1 : 0;
++}
++
++/// BambuStudio calls this once per second. Returns -1 if the symbol is not available.
++int bambu_shim_refresh_connection(void* agent) {
++    if (!fp_refresh_connection) return -1;
++    return fp_refresh_connection(agent);
++}
++
 +int bambu_shim_has_camera_url() {
 +    return fp_get_camera_url ? 1 : 0;
 +}
@@ -201,7 +215,7 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
  int bambu_shim_resolved_count() {
      return g_resolved_count;
  }
-@@ -462,6 +489,10 @@
+@@ -462,6 +503,10 @@
      int         task_record_timelapse;
      int         task_use_ams;
      const char* task_bed_type;
@@ -212,7 +226,7 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
  };
  
  // Print progress callback: (stage, code, msg, ctx)
-@@ -522,11 +553,11 @@
+@@ -522,11 +567,11 @@
      params.task_use_ams          = p->task_use_ams != 0;
      params.task_bed_type         = p->task_bed_type ? p->task_bed_type : "auto";
      params.extra_options         = "";
@@ -228,7 +242,7 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
      params.try_emmc_print         = false;
  
      // Track result
-@@ -551,4 +582,310 @@
+@@ -551,4 +596,310 @@
      return 0;
  }
  
@@ -541,7 +555,7 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
  } // extern "C"
 diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
 --- a/src/agent.rs	2026-11-30 18:06:59.477299007 +0000
-+++ b/src/agent.rs	2026-11-30 18:06:59.484024781 +0000
++++ b/src/agent.rs	2026-12-01 18:30:25.266608397 +0000
 @@ -45,6 +45,24 @@
      pub timelapse: bool,
      #[serde(default = "default_true")]
@@ -567,7 +581,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
  }
  
  fn default_project_name() -> String {
-@@ -237,6 +255,12 @@
+@@ -237,6 +255,17 @@
          } else {
              eprintln!("shim: resolved all {resolved}/{expected} symbols");
          }
@@ -577,10 +591,15 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
 +        } else {
 +            eprintln!("warning: optional symbol bambu_network_get_camera_url NOT found; camera routes disabled");
 +        }
++        if unsafe { ffi::bambu_shim_has_refresh_connection() } != 0 {
++            eprintln!("shim: optional symbol bambu_network_refresh_connection resolved");
++        } else {
++            eprintln!("warning: optional symbol bambu_network_refresh_connection NOT found; connection refresh disabled");
++        }
  
          // Set SSL cert env vars (same as C++ bridge) — needed for uploads
          if std::env::var("CURL_CA_BUNDLE").is_err() {
-@@ -321,7 +345,7 @@
+@@ -321,7 +350,7 @@
      /// Generate a stable UUID device ID from the machine hostname.
      /// This mimics BambuStudio's slicer_uuid — a persistent identifier
      /// that the cloud API requires for request signing.
@@ -589,7 +608,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          // Use UUID v5 (SHA-1) with the DNS namespace and hostname
          // to produce a deterministic, stable ID per machine.
          let host = hostname::get()
-@@ -512,19 +536,27 @@
+@@ -512,19 +541,27 @@
          let dev = to_cstring(device_id)?;
          let msg = to_cstring(json)?;
          // QoS 1 — BambuStudio sends all print commands at QoS 1
@@ -627,7 +646,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          }
          Ok(ret)
      }
-@@ -551,7 +583,7 @@
+@@ -551,7 +588,7 @@
          let ams_mapping_info = CString::new("").expect("literal contains no NUL");
          let connection_type = CString::new("cloud").expect("literal contains no NUL");
          let print_type = CString::new("from_normal").expect("literal contains no NUL");
@@ -636,7 +655,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
  
          let shim_params = ffi::ShimPrintParams {
              dev_id: dev_id.as_ptr(),
-@@ -570,10 +602,14 @@
+@@ -570,10 +607,14 @@
              task_bed_leveling: if params.bed_leveling { 1 } else { 0 },
              task_flow_cali: if params.flow_cali { 1 } else { 0 },
              task_vibration_cali: if params.vibration_cali { 1 } else { 0 },
@@ -652,10 +671,16 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          };
  
          let mut result = ffi::ShimPrintResult {
-@@ -652,6 +688,20 @@
+@@ -652,6 +693,26 @@
          &self.state
      }
  
++    /// Keep-alive tick the vendor slicer sends once per second. Returns the
++    /// plugin's return code, -1 if the symbol is unavailable.
++    pub fn refresh_connection(&self) -> i32 {
++        unsafe { ffi::bambu_shim_refresh_connection(self.agent) }
++    }
++
 +    /// Start an asynchronous camera URL request (`dev_id` = `serial|dev_ver|protocols`).
 +    /// `cb` is invoked with `ctx` from a library thread when the URL (or an
 +    /// error string) is ready. Returns the .so's return code, -1 if the
@@ -673,7 +698,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
      /// Raw agent pointer for direct FFI calls.
      pub fn agent_ptr(&self) -> *mut c_void {
          self.agent
-@@ -785,6 +835,24 @@
+@@ -785,6 +846,24 @@
      }
  
      #[test]
@@ -698,7 +723,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
      fn print_request_deserialize_full() {
          let json = r#"{
              "device_id": "DEV1",
-@@ -822,6 +890,12 @@
+@@ -822,6 +901,12 @@
              vibration_cali: true,
              timelapse: false,
              use_ams: true,
@@ -2274,7 +2299,7 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +}
 diff -ruN -x tests -x target a/src/ffi.rs b/src/ffi.rs
 --- a/src/ffi.rs	2026-11-30 18:06:59.477457725 +0000
-+++ b/src/ffi.rs	2026-11-30 18:06:59.484024781 +0000
++++ b/src/ffi.rs	2026-12-01 18:30:25.266357988 +0000
 @@ -28,6 +28,10 @@
      pub task_record_timelapse: c_int,
      pub task_use_ams: c_int,
@@ -2286,7 +2311,7 @@ diff -ruN -x tests -x target a/src/ffi.rs b/src/ffi.rs
  }
  
  #[repr(C)]
-@@ -49,7 +53,65 @@
+@@ -49,7 +53,67 @@
  pub type OnHttpErrorFn = extern "C" fn(code: c_uint, body: *const c_char, ctx: *mut c_void);
  pub type OnSubscribeFailureFn = extern "C" fn(topic: *const c_char, ctx: *mut c_void);
  
@@ -2318,6 +2343,8 @@ diff -ruN -x tests -x target a/src/ffi.rs b/src/ffi.rs
  extern "C" {
 +    // Camera (optional symbol, see bambu_shim_has_camera_url)
 +    pub fn bambu_shim_has_camera_url() -> c_int;
++    pub fn bambu_shim_has_refresh_connection() -> c_int;
++    pub fn bambu_shim_refresh_connection(agent: *mut c_void) -> c_int;
 +    pub fn bambu_shim_install_device_cert(agent: *mut c_void, dev_id: *const c_char, lan_only: c_int) -> c_int;
 +    pub fn shim_get_camera_url(
 +        agent: *mut c_void,
@@ -2354,8 +2381,8 @@ diff -ruN -x tests -x target a/src/ffi.rs b/src/ffi.rs
      pub fn bambu_shim_load_error() -> *const c_char;
 diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
 --- a/src/handle.rs	2026-11-30 18:06:59.477386128 +0000
-+++ b/src/handle.rs	2026-11-30 19:08:37.974836138 +0000
-@@ -6,14 +6,40 @@
++++ b/src/handle.rs	2026-12-01 18:30:29.395675886 +0000
+@@ -6,14 +6,62 @@
  //! oneshot channels. This avoids blocking the tokio runtime and eliminates
  //! lock contention — `/health` and `/ping` never wait for long MQTT queries.
  
@@ -2378,6 +2405,28 @@ diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
 +    BUSY.lock().unwrap().map_or(0, |(_, t)| t.elapsed().as_secs())
 +}
 +
++/// Allows an action at most once per `every`; the first call is always due.
++struct Throttle {
++    every: Duration,
++    last: Option<Instant>,
++}
++
++impl Throttle {
++    fn new(every: Duration) -> Self {
++        Self { every, last: None }
++    }
++
++    fn due(&mut self, now: Instant) -> bool {
++        match self.last {
++            Some(t) if now.duration_since(t) < self.every => false,
++            _ => {
++                self.last = Some(now);
++                true
++            }
++        }
++    }
++}
++
 +fn watch_agent_thread() {
 +    let mut warned: Option<Instant> = None;
 +    loop {
@@ -2398,7 +2447,7 @@ diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
  // ---------------------------------------------------------------------------
  // Command enum
  // ---------------------------------------------------------------------------
-@@ -40,6 +66,13 @@
+@@ -40,6 +88,13 @@
      CancelPrint {
          reply: oneshot::Sender<()>,
      },
@@ -2412,7 +2461,7 @@ diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
  }
  
  // ---------------------------------------------------------------------------
-@@ -116,6 +149,24 @@
+@@ -116,6 +171,24 @@
          rx.await.map_err(|_| "agent thread dropped reply".to_string())?
      }
  
@@ -2437,7 +2486,7 @@ diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
      /// Cancel the current in-flight print upload.
      ///
      /// Sets the atomic cancel flag so the C++ upload loop aborts, and also
-@@ -162,6 +213,11 @@
+@@ -162,6 +235,11 @@
      let (tx, mut rx) = mpsc::channel::<AgentCommand>(64);
  
      std::thread::Builder::new()
@@ -2449,7 +2498,17 @@ diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
          .name("bambu-agent".into())
          .spawn(move || {
              // Sync initial connection state
-@@ -183,6 +239,16 @@
+@@ -173,6 +251,9 @@
+                 .server_connected
+                 .store(connected, std::sync::atomic::Ordering::SeqCst);
+ 
++            let mut refresh_gate = Throttle::new(Duration::from_secs(1));
++            let mut refresh_warn_gate = Throttle::new(Duration::from_secs(60));
++            let mut refresh_logged = false;
+             while let Some(cmd) = rx.blocking_recv() {
+                 // Sync connection state before each command
+                 let connected = agent
+@@ -183,8 +264,28 @@
                      .server_connected
                      .store(connected, std::sync::atomic::Ordering::SeqCst);
  
@@ -2465,8 +2524,20 @@ diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
 +                *BUSY.lock().unwrap() = Some((name, began));
                  match cmd {
                      AgentCommand::DrainMessages { reply } => {
++                        // The vendor slicer ticks the plugin once per second; the drain is our 1 s timer.
++                        if refresh_gate.due(Instant::now()) {
++                            let ret = agent.refresh_connection();
++                            if !refresh_logged {
++                                refresh_logged = true;
++                                tracing::info!(ret, "refresh_connection first call");
++                            } else if ret != 0 && refresh_warn_gate.due(Instant::now()) {
++                                tracing::warn!(ret, "refresh_connection failed");
++                            }
++                        }
                          let msgs = agent.drain_messages();
-@@ -212,6 +278,15 @@
+                         let _ = reply.send(msgs);
+                     }
+@@ -212,6 +313,15 @@
                          agent.cancel_current_print();
                          let _ = reply.send(());
                      }
@@ -2482,9 +2553,20 @@ diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
                  }
  
                  // Sync connection state after each command
-@@ -261,6 +336,16 @@
+@@ -260,7 +370,27 @@
+ 
  #[cfg(test)]
  mod tests {
++    #[test]
++    fn throttle_allows_once_per_interval() {
++        let mut g = super::Throttle::new(Duration::from_secs(1));
++        let t0 = Instant::now();
++        assert!(g.due(t0));
++        assert!(!g.due(t0 + Duration::from_millis(999)));
++        assert!(g.due(t0 + Duration::from_secs(1)));
++        assert!(!g.due(t0 + Duration::from_millis(1500)));
++    }
++
      use super::*;
 +
 +    #[test]
@@ -2499,7 +2581,7 @@ diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
      use std::time::Duration;
  
      #[tokio::test]
-@@ -304,6 +389,12 @@
+@@ -304,6 +434,12 @@
              vibration_cali: true,
              timelapse: false,
              use_ams: true,
