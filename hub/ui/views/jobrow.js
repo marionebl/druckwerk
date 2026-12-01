@@ -186,7 +186,7 @@ function moveDialog(ctx, j, o) {
 }
 
 // The plate of the job. The mark has a fixed width, so the text is the same length whether the plate matches or not.
-const BED_STATE = { yes: ['var(--ok)', 'The printer has this plate'], no: ['var(--warn)', ''], unknown: ['', 'The build plate of the printer is not set'] };
+const BED_STATE = { yes: ['var(--accent)', 'The printer has this plate'], no: ['var(--warn)', ''], unknown: ['', 'The build plate of the printer is not set'] };
 function bedTag(j, state, why) {
   const [color, title] = BED_STATE[state] || ['', j.bed];
   return h('span', { 'data-bed': '', 'data-plate-match': state || null, title: state === 'no' ? why : title, style: color ? `color:${color}` : null },
@@ -281,7 +281,7 @@ export function startCard(j, o) {
   return h('section', { class: 'card stack', style: 'gap:6px', 'data-start-card': '' }, h('div', { class: 'row between' }, h('h2', { style: 'margin:0' }, 'Start'),
     h('span', { class: 'row', style: 'gap:6px' }, blocked ? pill('Blocked', 'warn') : why && pill(`needs ${j.nozzle} nozzle`, 'warn'),
       plateWhy && pill('Wrong plate', 'warn'))),
-  state && h('small', { 'data-plate-match': state, style: `color:${plateWhy ? 'var(--warn)' : state === 'yes' ? 'var(--ok)' : 'var(--muted)'};overflow-wrap:anywhere` },
+  state && h('small', { 'data-plate-match': state, style: `color:${plateWhy ? 'var(--warn)' : state === 'yes' ? 'var(--accent)' : 'var(--muted)'};overflow-wrap:anywhere` },
     plateWhy || (state === 'yes' ? `The printer has the ${j.bed}.` : 'The build plate of the printer is not set.')),
   reslice && h('div', null, reslice),
   why && h('small', { style: 'color:var(--warn);overflow-wrap:anywhere' }, blocked ? `${blocked} · asked by ${askedBy(j)}` : why),
