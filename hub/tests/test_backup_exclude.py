@@ -1,16 +1,16 @@
 """backup_exclude in config.yaml, matched the way Supervisor matches it (PurePath.match on the host path)."""
 import os
+import re
 from pathlib import PurePath
-
-import yaml
 
 CONFIG = os.path.join(os.path.dirname(__file__), "..", "config.yaml")
 DATA = "/data/addons/data/c9a833d4_druckwerk"
 
 
 def excluded(rel):
-    with open(CONFIG) as f:
-        patterns = yaml.safe_load(f).get("backup_exclude") or []
+    with open(CONFIG) as f:  # the app suite runs without PyYAML in CI
+        block = re.search(r"^backup_exclude:\n((?:  - .*\n)+)", f.read(), re.M)
+    patterns = re.findall(r'^  - "(.*)"$', block.group(1), re.M) if block else []
     return any(PurePath(DATA, rel).match(p) for p in patterns)
 
 
