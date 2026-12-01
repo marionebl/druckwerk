@@ -22,8 +22,8 @@ def hub(hub, monkeypatch):
     return hub
 
 
-def model_says(hub, plate, reason="seen", fail=None):
-    """The AI task answers with plate (empty|not_empty|unsure); fail: it raises instead."""
+def model_says(hub, plate, reason="seen", fail=None, **extra):
+    """The AI task answers with plate (empty|not_empty|unsure) and extra fields (plate_type, plate_confidence); fail: it raises."""
     real = hub.ha.call_service
 
     def call(domain, service, data, response=False):
@@ -31,7 +31,7 @@ def model_says(hub, plate, reason="seen", fail=None):
             hub.ha.calls.append((domain, service, data))
             if fail:
                 raise RuntimeError(fail)
-            return {"changed_states": [], "service_response": {"conversation_id": "c", "data": {"plate": plate, "reason": reason}}}
+            return {"changed_states": [], "service_response": {"conversation_id": "c", "data": dict(extra, plate=plate, reason=reason)}}
         return real(domain, service, data, response)
     hub.ha.call_service = call
 
@@ -249,3 +249,34 @@ def test_start_route_passes_the_plate_and_refuses_a_mismatch(hub):
     assert hub.req("POST", url, dict(body, plate="High Temp Plate"), user=ADMIN)[0] == 200
     assert len(hub.sent()) == 1 and hub.app.registry.get(SERIAL)["plate_type"] == "High Temp Plate"
 
+
+
+@pytest.mark.parametrize("confidence,plate_type,set_to", [
+    ("high", "textured_pei", "Textured PEI Plate"), ("high", "supertack", "Supertack Plate"), ("high", "engineering", "Engineering Plate"),
+    ("medium", "textured_pei", ""), ("low", "textured_pei", ""), ("high", "unsure", ""), ("high", "mystery", "")])
+def test_a_confident_plate_type_is_stored_in_the_registry(hub, confidence, plate_type, set_to):
+    model_says(hub, "empty", plate_type=plate_type, plate_confidence=confidence, plate_reason="printed name")
+    job = armed_job(hub)
+    hub.app.registry.printers[SERIAL].update(plate_type="")
+    run(hub)
+    assert hub.app.registry.get(SERIAL)["plate_type"] == set_to
+    assert job_now(hub, job["id"])["plate_check"]["plate_confidence"] == confidence
+
+
+def test_a_job_for_another_plate_waits_when_the_camera_sees_that_plate(hub):
+    model_says(hub, "empty", plate_type="textured_pei", plate_confidence="high")
+    job = armed_job(hub, file="e")  # sliced for the High Temp Plate
+    hub.app.registry.printers[SERIAL].update(plate_type="High Temp Plate")  # what a person set before
+    run(hub)
+    assert hub.sent() == [] and hub.app.registry.get(SERIAL)["plate_type"] == "Textured PEI Plate"
+    j = job_now(hub, job["id"])
+    assert j["state"] == "queued" and j["auto_wait"] == "the job is sliced for the High Temp Plate; the printer has the Textured PEI Plate"
+    assert not j.get("auto_hold")
+
+
+def test_an_unsure_plate_type_keeps_what_a_person_set(hub):
+    model_says(hub, "empty", plate_type="cool_plate", plate_confidence="medium")
+    armed_job(hub, file="e")
+    hub.app.registry.printers[SERIAL].update(plate_type="High Temp Plate")
+    run(hub)
+    assert len(hub.sent()) == 1 and hub.app.registry.get(SERIAL)["plate_type"] == "High Temp Plate"

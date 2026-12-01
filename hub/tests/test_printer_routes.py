@@ -200,3 +200,24 @@ def test_camera_proxy_forwards_the_first_bytes_at_once(hub):
     first = r.read1(65536)
     assert first[:1] == b"a" and time.time() - t0 < 0.7  # the bridge pauses 1.5 s after 1 kB
     c.close()
+
+
+def test_plate_detect_sets_the_plate_for_admins_of_the_printer_only(hub, monkeypatch):
+    import autostart
+    monkeypatch.setattr(autostart, "LIGHT_SETTLE", 0)
+    hub.setup_printers()
+    hub.ha.s["ai_task.home"] = {"state": "2026-11-29"}
+    answer = {"plate": "empty", "reason": "clear", "plate_type": "textured_pei", "plate_confidence": "high", "plate_reason": "printed name"}
+    real = hub.ha.call_service
+    hub.ha.call_service = lambda d, s, data, response=False: (
+        {"service_response": {"data": answer}} if d == "ai_task" else real(d, s, data, response))
+    url = "/api/printers/%s/plate/detect" % SERIAL
+    assert hub.req("POST", url, {}, user=USER)[0] == 403
+    status, r = hub.req("POST", url, {}, user=ADMIN)
+    assert status == 200, r
+    assert (r["plate"], r["confidence"], r["reason"], r["set"]) == ("Textured PEI Plate", "high", "printed name", True)
+    assert r["image"].startswith("media-source://") and hub.app.registry.get(SERIAL)["plate_type"] == "Textured PEI Plate"
+    answer.update(plate_type="cool_plate", plate_confidence="low")
+    status, r = hub.req("POST", url, {}, user=ADMIN)
+    assert (r["plate"], r["confidence"], r["set"]) == ("Cool Plate", "low", False)
+    assert hub.app.registry.get(SERIAL)["plate_type"] == "Textured PEI Plate"

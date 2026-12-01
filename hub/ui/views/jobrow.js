@@ -2,6 +2,7 @@
 import { api } from '../api.js';
 import { h, icon, btn, pill, modal, field, attempt, dateTime, clock, toDate, money, thumb } from '../util.js';
 import { stepsView, watchStart } from './progress.js';
+import { resliceForPlate } from './detail.js';
 
 export const WAITING = ['queued', 'pending_approval'];
 const STARTED = ['starting', 'printing'];
@@ -33,6 +34,13 @@ export function platePicker(want, have, onChange) {
   sel.addEventListener('change', () => { draw(); onChange?.(); });
   draw();
   return { sel, line, ok, draw };
+}
+// The waiting jobs that one job's reorder call counts: all of one printer (or every printer for "any"), and a user sees only their own.
+const poolOf = (e, jobs, x0) => jobs.filter((x) => WAITING.includes(x.state) && (x0.target === 'any' || x.target === x0.target) && (e.isAdminFor(x0) || e.isOwn(x)));
+// Where a waiting job sits, as the reorder call takes it. null when it is not in its own pool.
+export function slotOf(ctx, printers, jobs, j) {
+  const at = poolOf(env(ctx, printers), jobs, j).findIndex((x) => x.id === j.id);
+  return at < 0 ? null : j.target === 'any' ? { position: at } : { position: at, scope: j.target };
 }
 // Open requests for a nozzle or spool change block a job; the hub sends them with the job.
 const waitText = (j) => (j.requests?.length ? 'Waiting for ' + j.requests.map((r) => r.wait).join(' and ') : '');
@@ -83,7 +91,22 @@ function env(ctx, printers) {
     if (!have.length || have.some((x) => !x || x === j.bed)) return '';
     return `This job is sliced for the ${j.bed}; the printer has the ${have[0]}.`;
   }
-  return { names, models, starts, plates, label, isAdminFor, isOwn, nozzleWhy, plateWhy };
+  // yes: a candidate printer has the job's plate; no: all have another one; unknown: the plate of a printer is not set.
+  function plateState(j) {
+    if (!j.bed || j.kind === 'dry') return '';
+    const serials = j.target === 'any' ? Object.keys(models).filter((s) => models[s] === j.model) : [j.target];
+    if (!serials.length) return '';
+    return serials.some((s) => plates[s] === j.bed) ? 'yes' : plateWhy(j) ? 'no' : 'unknown';
+  }
+  // One click to reslice for the plate the printer has. It always takes its place in the row (hidden when it does not apply), so the row keeps its height.
+  function resliceButton(j) {
+    if (!j.slice_job || !j.bed || j.kind === 'dry' || !(isAdminFor(j) || isOwn(j))) return null;
+    const bad = plateState(j) === 'no', plate = bad ? plates[j.target === 'any' ? Object.keys(models).find((s) => models[s] === j.model) : j.target] : j.bed;
+    const b = btn('Reslice for ' + shortPlate(plate), () => resliceForPlate(ctx, j, plate), 'sm', { 'data-reslice-plate': '' });
+    if (!bad) { b.style.visibility = 'hidden'; b.disabled = true; b.tabIndex = -1; b.setAttribute('aria-hidden', 'true'); }
+    return b;
+  }
+  return { names, models, starts, plates, label, isAdminFor, isOwn, nozzleWhy, plateWhy, plateState, resliceButton };
 }
 
 // A failed call puts the box back, because the unchanged list is not redrawn.
@@ -162,6 +185,14 @@ function moveDialog(ctx, j, o) {
   });
 }
 
+// The plate of the job. The mark has a fixed width, so the text is the same length whether the plate matches or not.
+const BED_STATE = { yes: ['var(--accent)', 'The printer has this plate'], no: ['var(--warn)', ''], unknown: ['', 'The build plate of the printer is not set'] };
+function bedTag(j, state, why) {
+  const [color, title] = BED_STATE[state] || ['', j.bed];
+  return h('span', { 'data-bed': '', 'data-plate-match': state || null, title: state === 'no' ? why : title, style: color ? `color:${color}` : null },
+    h('span', { style: 'display:inline-block;width:1.1em', 'aria-hidden': 'true' }, state === 'yes' ? '✓' : ''), shortPlate(j.bed));
+}
+
 // o: { ctx, printers, jobs (the queue, for reordering), refresh, group (waiting jobs of this list), idx,
 //      order: { dragging } when the row can be dragged and moved up or down (the queue list only), list,
 //      tl: true for the History item layout (no position column, one-line title, date first), as on the printer page }
@@ -173,7 +204,7 @@ export function jobRow(j, o) {
   const canOrder = !!order && (waiting || pending) && (admin || own);
   const act = async (action, body, ok) => { if (await attempt(() => api.jobAction(j.id, action, body), ok)) o.refresh(); };
   // Position is 0-based among the waiting jobs of the same printer (scope), or of all printers for "any" jobs; a user's pool holds only their own jobs.
-  const pool = (x0) => o.jobs.filter((x) => WAITING.includes(x.state) && (x0.target === 'any' || x.target === x0.target) && (e.isAdminFor(x0) || e.isOwn(x)));
+  const pool = (x0) => poolOf(e, o.jobs, x0);
   const moveTo = (x0, neighbour) => {
     const at = pool(x0).findIndex((x) => x.id === neighbour.id);
     if (at < 0 || neighbour.id === x0.id) return;
@@ -195,6 +226,8 @@ export function jobRow(j, o) {
   if (waiting && admin) acts.push(btn('Start', () => startDialog(ctx, j, o), 'sm', { disabled: !!why, title: why || null }), btn('Skip', () => act('skip', undefined, 'Skipped'), 'sm'),
     j.kind !== 'dry' && btn('Move…', () => moveDialog(ctx, j, o), 'sm'));
   const { lines, toggle, tag } = startLines(j, o);
+  const reslicing = waiting && e.resliceButton(j);
+  if (reslicing) acts.push(reslicing);
   if (toggle) acts.push(toggle);
   if (j.state === 'drying' && admin) acts.push(btn('Stop drying', () => act('stop', undefined, 'Drying stopped'), 'sm danger'));
   if (['queued', 'pending_approval', 'sending', 'starting', 'printing'].includes(j.state) && (admin || own)) acts.push(btn('Cancel', async () => { if (await confirmCancel(j)) await act('cancel', undefined, cancelledText(j)); }, 'sm danger'));
@@ -215,7 +248,7 @@ export function jobRow(j, o) {
         j.cost != null && h('span', null, money(j.cost)),
         // The blocked text takes what is left of the line, so it never adds a line.
         blocked && h('span', { 'data-blocked': '', title: `${blocked} · asked by ${askedBy(j)}`, style: 'flex:1 1 0;min-width:0;color:var(--warn);overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, `${blocked} · asked by ${askedBy(j)}`),
-        j.bed && j.kind !== 'dry' && h('span', { 'data-bed': '', title: j.bed }, shortPlate(j.bed)),
+        j.bed && j.kind !== 'dry' && bedTag(j, waiting ? e.plateState(j) : '', plateWhy),
         j.kind === 'dry' && h('span', null, `${unitName(j.dry)} · ${j.dry.temp}°C · ${j.dry.hours} h`),
         j.options?.timelapse && h('span', null, 'timelapse'),
         j.options?.quiet && h('span', null, 'quiet'),
@@ -244,11 +277,13 @@ export function jobRow(j, o) {
 export function startCard(j, o) {
   if (j.state !== 'queued') return null;
   const e = env(o.ctx, o.printers), { lines, toggle, tag } = startLines(j, o);
-  const blocked = waitText(j), why = blocked ? blocked + '.' : e.nozzleWhy(j), plateWhy = e.plateWhy(j);
+  const blocked = waitText(j), why = blocked ? blocked + '.' : e.nozzleWhy(j), plateWhy = e.plateWhy(j), state = e.plateState(j), reslice = e.resliceButton(j);
   return h('section', { class: 'card stack', style: 'gap:6px', 'data-start-card': '' }, h('div', { class: 'row between' }, h('h2', { style: 'margin:0' }, 'Start'),
     h('span', { class: 'row', style: 'gap:6px' }, blocked ? pill('Blocked', 'warn') : why && pill(`needs ${j.nozzle} nozzle`, 'warn'),
       plateWhy && pill('Wrong plate', 'warn'))),
-  plateWhy && h('small', { style: 'color:var(--warn);overflow-wrap:anywhere' }, plateWhy),
+  state && h('small', { 'data-plate-match': state, style: `color:${plateWhy ? 'var(--warn)' : state === 'yes' ? 'var(--accent)' : 'var(--muted)'};overflow-wrap:anywhere` },
+    plateWhy || (state === 'yes' ? `The printer has the ${j.bed}.` : 'The build plate of the printer is not set.')),
+  reslice && h('div', null, reslice),
   why && h('small', { style: 'color:var(--warn);overflow-wrap:anywhere' }, blocked ? `${blocked} · asked by ${askedBy(j)}` : why),
   lines, toggle, tag);
 }
