@@ -251,9 +251,9 @@ class Bound:
         self._need_admin(self.a.serials_of(self._job(job_id)), "only an admin of the job's printer can skip a job")
         return self.q.skip(job_id)
 
-    def start(self, serial, plate_clear=False, job_id=None, confirmed=False):
+    def start(self, serial, plate_clear=False, job_id=None, confirmed=False, plate=None):
         self._need_admin([serial], "only an admin of the printer can start a job")
-        return self.q.start(serial, plate_clear=plate_clear, job_id=job_id, confirmed=confirmed)
+        return self.q.start(serial, plate_clear=plate_clear, job_id=job_id, confirmed=confirmed, plate=plate)
 
     def set_auto_start(self, job_id, on):
         # Auto-start starts a job without a person, so it needs the same right as a start.

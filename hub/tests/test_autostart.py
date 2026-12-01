@@ -157,6 +157,22 @@ def test_an_unmet_condition_waits_without_a_check_and_says_why(hub, change, why)
     assert j["state"] == "queued" and j["auto_wait"].startswith(why) and not j.get("auto_hold")
 
 
+def test_an_unset_printer_plate_waits_when_the_job_plate_is_known(hub):
+    model_says(hub, "empty")
+    job = armed_job(hub, file="e")
+    assert hub.app.registry.get(SERIAL)["plate_type"] == ""
+    run(hub)
+    assert hub.sent() == [] and ai_calls(hub) == []
+    assert job_now(hub, job["id"])["auto_wait"] == "the build plate of the printer is not set"
+
+
+def test_an_unset_printer_plate_does_not_block_a_job_of_unknown_plate(hub):
+    model_says(hub, "empty")
+    armed_job(hub, file="a")
+    run(hub)
+    assert len(hub.sent()) == 1
+
+
 @pytest.fixture(autouse=True)
 def sliced_e(hub):
     """e.gcode.3mf: sliced for the High Temp Plate with one PETG filament the printer has."""
@@ -218,3 +234,18 @@ def test_a_printer_that_changes_during_the_check_waits_instead_of_holding(hub):
     j = job_now(hub, job["id"])
     assert hub.sent() == [] and j["state"] == "queued" and not j.get("auto_hold"), (len(hub.sent()), j["state"], j.get("auto_hold"))
     assert j["auto_wait"].startswith("the printer is not ready")
+
+def test_start_route_passes_the_plate_and_refuses_a_mismatch(hub):
+    hub.setup_printers()
+    hub.set_print(gcode_state="IDLE")
+    job = hub.queue_job(file="e")
+    url = "/api/printers/%s/start" % SERIAL
+    body = {"job_id": job["id"], "plate_clear": True}
+    st, r = hub.req("POST", url, body, user=ADMIN)
+    assert st == 409 and r["error"] == "Set the build plate of this printer first: this job is sliced for the High Temp Plate."
+    st, r = hub.req("POST", url, dict(body, plate="Cool Plate"), user=ADMIN)
+    assert st == 409 and "the printer has the Cool Plate" in r["error"]
+    assert hub.sent() == []
+    assert hub.req("POST", url, dict(body, plate="High Temp Plate"), user=ADMIN)[0] == 200
+    assert len(hub.sent()) == 1 and hub.app.registry.get(SERIAL)["plate_type"] == "High Temp Plate"
+

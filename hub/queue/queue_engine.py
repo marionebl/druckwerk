@@ -7,6 +7,7 @@ send_print(data) -> any                     sends one file to a printer; raises 
 set_speed(serial, level) -> any (optional)   sets the print speed level ("silent"); raises on refusal
 stop_print(serial) -> any (optional)        stops the print on the printer; raises on refusal
 get_trays(serial) -> [{"type": "PLA", "colour": "#RRGGBB"}]   loaded AMS trays
+get_bed(job) -> "Textured PEI Plate" | None (optional)   the build plate a job is sliced for; None never blocks a start
 get_nozzle(serial) -> "0.4" | None (optional)   installed nozzle diameter in mm; None when unknown, which never blocks a start
 dry (optional): start(serial, {"ams_id", "temp", "hours", "filament"}) and stop(serial, ams_id) raise on refusal;
     state(serial, ams_id) -> {"active": bool, "left_min": int} | None (None: unknown)
@@ -88,7 +89,7 @@ def _tray_ok(v):
 
 class Queue:
     def __init__(self, registry, data_dir, get_state, call_service, get_trays=None,
-                 clock=time.time, start_timeout=START_TIMEOUT, job_allowed=None, dry=None, send_print=None, get_nozzle=None, get_requests=None,
+                 clock=time.time, start_timeout=START_TIMEOUT, job_allowed=None, dry=None, send_print=None, get_nozzle=None, get_bed=None, get_requests=None,
                  get_start_state=None, on_drop=None, has_file=None, busy_until=None, set_speed=None, stop_print=None):
         self.registry = registry
         self.path = os.path.join(data_dir, "queue.json")
@@ -107,6 +108,7 @@ class Queue:
         self.job_allowed = job_allowed
         self.dry = dry
         self.get_nozzle = get_nozzle or (lambda serial: None)
+        self.get_bed = get_bed or (lambda job: None)  # get_bed(job) -> the plate name the job is sliced for; None when unknown
         # get_requests(job_id, fresh) -> open change requests [{"wait": "0.6 mm nozzle", ...}]; a job with one is blocked.
         self.get_requests = get_requests or (lambda job_id, fresh=False: [])
         self.lock = threading.RLock()
@@ -398,7 +400,7 @@ class Queue:
         return next((j for j in self.jobs if j["state"] in BUSY and j.get("printer") == serial), None)
 
     # -- start --
-    def start(self, serial, plate_clear=False, job_id=None, confirmed=False):
+    def start(self, serial, plate_clear=False, job_id=None, confirmed=False, plate=None):
         # A person starts a job (a print after confirming the plate is clear, a drying after confirming the start),
         # or auto-start does after its plate check (hub/autostart.py).
         # The lock covers the choice and the reservation only; the send itself runs without it.
@@ -431,6 +433,7 @@ class Queue:
                 raise QueueError("confirm the start of the drying")
             if not dry:
                 self._check_nozzle(job, serial)
+                self._check_plate(job, serial, plate)
             if not dry and plate_clear is not True:
                 raise QueueError("confirm that the plate is clear")
             job.update(state="sending", printer=serial, started_at=self.clock())
@@ -460,6 +463,15 @@ class Queue:
             job.pop("printer", None)
             job.pop("started_at", None)
             self._save()
+
+    def _check_plate(self, job, serial, plate):
+        if plate:  # the person says which plate is in the printer; the registry keeps it
+            self.registry.set_plate(serial, plate)
+        want, have = self.get_bed(job), self.registry.get(serial).get("plate_type")
+        if want and not have:
+            raise QueueError("Set the build plate of this printer first: this job is sliced for the %s." % want)
+        if want and want != have:
+            raise QueueError("This job is sliced for the %s; the printer has the %s." % (want, have))
 
     def _check_nozzle(self, job, serial):
         need, have = job.get("nozzle"), self.get_nozzle(serial)
@@ -647,7 +659,7 @@ class Queue:
         starts = self.expected_starts()
         with self.lock:
             # Blocked state travels with the job, so the view needs no second request.
-            return {"jobs": [dict(j, requests=self.get_requests(j["id"]), expected_start=starts.get(j["id"]))
+            return {"jobs": [dict(j, requests=self.get_requests(j["id"]), expected_start=starts.get(j["id"]), bed=self.get_bed(j))
                              if j["state"] in WAITING else j for j in self.jobs],
                     "history": self.history[-HISTORY:][::-1],
                     "printers": self.registry.all()}

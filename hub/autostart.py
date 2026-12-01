@@ -157,9 +157,10 @@ class AutoStart:
         need, have = job.get("nozzle"), q.get_nozzle(serial)
         if need and have and float(need) != float(have):
             return "the job needs a %s mm nozzle; the printer has %s mm" % (need, have)
-        want = BED_NAMES.get(job["options"].get("bed_type")) or slice_bed(path)
-        plate = (app.registry.get(serial) or {}).get("plate_type")
-        if want and plate and want != plate:
+        want, plate = q.get_bed(job), (app.registry.get(serial) or {}).get("plate_type")
+        if want and not plate:
+            return "the build plate of the printer is not set"
+        if want and want != plate:
             return "the job is sliced for the %s; the printer has the %s" % (want, plate)
         return None
 

@@ -20,7 +20,7 @@ def test_queue_takes_print_options_and_the_send_passes_them(hub):
     opts = {"bed_leveling": "auto", "flow_cali": False, "layer_inspect": True, "bed_type": "textured_plate"}
     st, job = hub.req("POST", "/api/queue", {"file": "a.gcode.3mf", "target": SERIAL, "options": opts}, user=ADMIN)
     assert st == 200 and job["options"]["bed_leveling"] == "auto" and job["options"]["vibration_cali"] is True
-    assert hub.req("POST", "/api/printers/%s/start" % SERIAL, {"plate_clear": True, "job_id": job["id"]}, user=ADMIN)[0] == 200
+    assert hub.req("POST", "/api/printers/%s/start" % SERIAL, {"plate_clear": True, "job_id": job["id"], "plate": "Textured PEI Plate"}, user=ADMIN)[0] == 200
     assert hub.sent() == [{"serial": SERIAL, "filename": "a.gcode.3mf", "file_b64": "...", "timelapse": False,
                            "bed_leveling": "auto", "use_ams": True, "flow_cali": False, "layer_inspect": True,
                            "bed_type": "textured_plate"}]

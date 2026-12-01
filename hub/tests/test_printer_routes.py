@@ -83,6 +83,21 @@ def test_printer_light_is_for_admins_of_the_printer(hub):
     assert hub.req("GET", "/api/printers", user=ADMIN)[1][0]["light"] is None
 
 
+def test_printer_plate_is_set_by_admins_of_the_printer(hub):
+    hub.setup_printers()
+    url = "/api/printers/%s/plate" % SERIAL
+    assert hub.req("GET", "/api/printers", user=ADMIN)[1][0]["plate"] is None
+    assert hub.req("POST", url, {"plate": "Cool Plate"}, user=USER)[0] == 403  # no grant
+    hub.grant(USER, SERIAL)
+    assert hub.req("POST", url, {"plate": "Cool Plate"}, user=USER)[0] == 403  # a plain user
+    for bad in ("Gold Plate", "", None, 3):
+        assert hub.req("POST", url, {"plate": bad}, user=ADMIN)[0] == 400
+    assert hub.req("POST", url, {"plate": "High Temp Plate"}, user=ADMIN) == (200, {"plate": "High Temp Plate"})
+    assert hub.req("GET", "/api/printers", user=ADMIN)[1][0]["plate"] == "High Temp Plate"
+    p = hub.app.registry.get(SERIAL)
+    assert (p["plate_type"], p["name"], p["prefix"], p["electricity_kwh_price"]) == ("High Temp Plate", "Lab", "lab_h2s", 0.4)
+
+
 def test_one_failed_status_call_keeps_the_printer_online_with_its_last_status(hub):
     hub.setup_printers()
     assert hub.req("GET", "/api/printers", user=ADMIN)[1][0]["stale"] is False

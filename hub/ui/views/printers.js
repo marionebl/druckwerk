@@ -6,7 +6,7 @@ import { statusPill, isPrinting, hmsBanners, amsBlock, temps, timeLeft, finishAt
 import { stepsView, watchStart } from './progress.js';
 import { gcodePreview } from './preview.js';
 import { entry } from './history.js';
-import { jobRow, startLines } from './jobrow.js';
+import { jobRow, startLines, platePicker, PLATES } from './jobrow.js';
 
 export async function mount(ctx, root, [serial]) {
   if (!ctx.me.setup_done && !ctx.isAdmin()) {
@@ -413,6 +413,7 @@ function dryCard(ctx, p, u, refresh) {
 }
 
 const plateOk = new Set(); // survives the 5 s redraw
+const plateChosen = new Map(); // serial -> the plate a person chose for the start; survives the redraw
 function startNext(ctx, p, mine, refresh, printers) {
   const next = mine.find((j) => j.state === 'queued');
   if (!next) return null; // nothing to start, so the plate check would only be noise
@@ -429,23 +430,34 @@ function startNext(ctx, p, mine, refresh, printers) {
   }
   const sure = h('input', { type: 'checkbox', id: 'plate-clear', checked: plateOk.has(p.serial) });
   const steps = h('div');  // the steps of the start while the request runs
+  const ready = () => sure.checked && pick.ok() && !isPrinting(p);
+  const pick = platePicker(next.bed, p.plate || plateChosen.get(p.serial), () => { plateChosen.set(p.serial, pick.sel.value); go.disabled = !ready(); });
   const go = btn([icon('check', 18), `Start “${next.name || next.source}”`], async () => {
-    if (!sure.checked) return;
+    if (!ready()) return;
     const stop = watchStart(p.serial, steps);
-    const done = await attempt(() => api.startNext(p.serial), 'Starting the next job');
+    const done = await attempt(() => api.startNext(p.serial, pick.sel.value), 'Starting the next job');
     stop();
-    if (done) { sure.checked = false; plateOk.delete(p.serial); refresh(); }
-  }, 'primary', { disabled: !sure.checked || isPrinting(p) });
+    if (done) { sure.checked = false; plateOk.delete(p.serial); plateChosen.delete(p.serial); refresh(); }
+  }, 'primary', { disabled: !ready() });
   sure.addEventListener('change', () => {
     sure.checked ? plateOk.add(p.serial) : plateOk.delete(p.serial);
-    go.disabled = !sure.checked || isPrinting(p);
+    go.disabled = !ready();
   });
   return h('section', { class: 'card' }, h('h2', null, 'Start next print'),
     h('p', { class: 'muted', style: 'margin-top:0' }, `Next in line: ${next.name || next.source} (${next.owner_name})`), when,
     h('div', { class: 'form' },
+      field('Plate in the printer', pick.sel), pick.line,
       h('label', { class: 'check' }, sure, h('span', null, h('b', null, 'Plate is clear'), h('br'), h('small', null, 'I removed the last print and the right filament is loaded.'))),
       go, steps,
       isPrinting(p) && h('small', null, 'The printer is busy.')));
+}
+
+// The plate in the printer: the printer does not report it, so a person sets it. The line keeps its height with or without the select.
+function plateLine(ctx, p, refresh) {
+  const sel = ctx.canManage(p.serial) && h('select', { id: 'plate-set', 'aria-label': 'Build plate', style: 'margin-left:8px' },
+    !p.plate && h('option', { value: '' }, 'Choose…'), PLATES.map((x) => h('option', { value: x, selected: x === p.plate }, x)));
+  if (sel) sel.addEventListener('change', async () => { if (sel.value && await attempt(() => api.setPlate(p.serial, sel.value), 'Build plate saved')) refresh(); });
+  return h('div', { class: 'row', style: 'margin-top:8px;gap:0;min-height:36px' }, h('small', { class: 'muted', id: 'plate-installed' }, 'Build plate: ' + (p.plate || 'Not set')), sel);
 }
 
 function draw(ctx, body, { camHost, model, recent }, p, mine, refresh, printers, jobs) {
@@ -461,6 +473,7 @@ function draw(ctx, body, { camHost, model, recent }, p, mine, refresh, printers,
       h('div', { class: 'stack' },
         h('section', { class: 'card' }, h('h2', null, 'Temperatures'), p.online ? temps(p) : h('p', { class: 'muted' }, p.online === null ? 'Connecting to the printer…' : 'No data while offline.'),
           p.nozzle && h('small', { class: 'muted', id: 'nozzle-installed', style: 'display:block;margin-top:8px' }, 'Installed nozzle: ' + nozzleName(p.nozzle)),
+          plateLine(ctx, p, refresh),
           p.online && p.light != null && h('div', { class: 'row between', style: 'margin-top:12px' }, h('span', null, 'Chamber light'), lightButton(p))),
         (p.ams?.length || p.external) && h('section', { class: 'card' }, h('h2', null, 'Filament'), filament(p)),
         (p.drying || []).map((u) => dryCard(ctx, p, u, refresh)),

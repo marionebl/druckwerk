@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.54.0
+
+- A print no longer starts on the wrong build plate. Live 2026-12-01 showed a job sliced for the Textured PEI Plate waiting for a printer that a person believed had the smooth High Temp Plate. Nothing warned. The printer does not report its plate, so the plate in the printer is the value that a person sets (the `plate` field of the printer setup, now also on the printer page).
+- A start by hand is refused when the job plate differs from the plate in the printer, or when the plate of the printer is not set. The refusal text names both plates. There is no override. A job whose file does not name a plate never blocks. The start routes take an optional `plate` in the body. The route saves it first, so the start dialog can set the plate and start in one call. The Home Assistant actions send no plate and show the refusal text.
+- Auto-start waits with "the build plate of the printer is not set" when the job plate is known and the printer plate is empty. A mismatch waited before.
+- New route `POST /api/printers/<serial>/plate` with `{"plate": "<name>"}`. Only an admin of the printer can call it. It accepts the five plate names and answers 400 for any other value.
+- The queue snapshot gives each waiting job `bed` (the plate it is sliced for). The printer list gives `plate` (a name or null).
+- Queue and job page: each waiting job shows its plate in the line under the title. A "Wrong plate" pill shows when the plate of the printer is known and differs. The Start button stays on.
+- Start dialog and "Start next print" card: a "Plate in the printer" choice, preselected to the saved plate. Start stays off until the choice matches the job plate. The line under the choice keeps its height in both states.
+- Printer page: a "Build plate" line in the Temperatures card. Admins can change it there.
+- Setup: the build plate choice starts as "Not set". It started as the Textured PEI Plate, which saved a guess for any printer that was never set.
+
 ## 3.53.0
 
 - Bridge: live video and camera stills now run in their own short-lived process. The daemon no longer loads the vendor video library (libBambuSource). It only makes the camera URL. Live 2026-11-30 showed the vendor plugin going silent 1 to 14 minutes after each live stream started, then a plugin call never returned, and the bridge restarted the daemon after about 130 s. Both vendor libraries shared one process, and the video library is the likely cause.

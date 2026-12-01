@@ -145,8 +145,9 @@ export const api = {
   // printers
   printers: () => get('api/printers'),
   // The person confirmed in the UI: the plate is clear (prints) or the drying may start (drying jobs).
-  startNext: (serial) => post(`api/printers/${q(serial)}/start-next`, { plate_clear: true, confirmed: true }),
-  startJob: (serial, job_id) => post(`api/printers/${q(serial)}/start`, { job_id, plate_clear: true, confirmed: true }),
+  startNext: (serial, plate) => post(`api/printers/${q(serial)}/start-next`, { plate_clear: true, confirmed: true, plate }),
+  startJob: (serial, job_id, plate) => post(`api/printers/${q(serial)}/start`, { job_id, plate_clear: true, confirmed: true, plate }),
+  setPlate: (serial, plate) => post(`api/printers/${q(serial)}/plate`, { plate }),
   setLight: (serial, on) => post(`api/printers/${q(serial)}/light`, { on }),
   dryNow: (serial, body) => post(`api/printers/${q(serial)}/drying`, { ...body, confirmed: true }),
   stopDrying: (serial, ams_id) => post(`api/printers/${q(serial)}/drying/stop`, { ams_id }),

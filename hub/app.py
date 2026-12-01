@@ -22,7 +22,7 @@ import zipfile
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import actions
-from autostart import AutoStart
+from autostart import BED_NAMES, AutoStart, slice_bed
 import externals
 import files
 import filament
@@ -209,10 +209,11 @@ class App:
         self.access = Access(self.registry, self.grants, self.get_user)
         self.queue = Queue(self.registry, data_dir, self.state, self._call_service, self.get_trays, clock=clock,
                            job_allowed=self.access.job_allowed, dry=Drying(self), send_print=self.send_print,
-                           get_nozzle=self.installed_diameter, get_requests=self.job_requests,
+                           get_nozzle=self.installed_diameter, get_bed=self.job_bed, get_requests=self.job_requests,
                            get_start_state=lambda e: self.state(e, START_STATUS_AGE),
                            on_drop=self.drop_job_files, has_file=lambda j: os.path.isfile(self.share_path(j)),
                            busy_until=self.busy_until, set_speed=self.set_speed, stop_print=self.stop_print)
+        self._beds = {}  # share file name -> (mtime, plate the file is sliced for)
         self.plates_inbox = None  # set by hub.py when the app has a plates token
         self.media_roots = list(MEDIA_ROOTS)
         self.media_dir = MEDIA_DIR
@@ -616,7 +617,7 @@ class App:
             "ams": self.ams(serial, status=v), "external": b.get("external"), "hms": b.get("hms", []),
             "current_job": dict(job) if job else None,
             "start": start, "start_job": start_job,
-            "nozzle": now, "nozzles": nozzles.library(p, now),
+            "nozzle": now, "nozzles": nozzles.library(p, now), "plate": p["plate_type"] or None,
             "queue_length": sum(1 for j in self.queue.jobs if j["state"] in WAITING and serial in self.access.serials_of(j)),
         }
 
@@ -1062,6 +1063,23 @@ class App:
         if parsed:
             os.makedirs(os.path.join(self.data_dir, "settings"), exist_ok=True)
             write_json(self.saved_settings_path(job_id), parsed)
+
+    def job_bed(self, job):
+        """The build plate a print job is sliced for (its option, else the file's own setting); None when unknown."""
+        if job.get("kind") == "dry":
+            return None
+        named = BED_NAMES.get((job.get("options") or {}).get("bed_type"))
+        if named:
+            return named
+        path = self.share_path(job)
+        try:
+            mtime = os.stat(path).st_mtime
+        except OSError:
+            return None
+        hit = self._beds.get(path)
+        if not hit or hit[0] != mtime:  # a file read per snapshot would be slow
+            hit = self._beds[path] = (mtime, slice_bed(path))
+        return hit[1]
 
     def share_path(self, job):
         return os.path.join(self.share, os.path.basename(job.get("file") or ""))
@@ -1549,6 +1567,15 @@ class App:
             raise ValueError('Body must be {"on": true|false}.')
         self.bridge_ok("POST", "/api/light/" + serial, {"on": on}, timeout=60)
         return {"on": on}
+
+    def post_printer_plate(self, h, m, q, c):
+        serial = m.group(1)
+        self.printer_access(c, serial)
+        if self.access.role(c, serial) != "admin":
+            raise Forbidden("rule: only an admin of the printer can set its build plate")
+        plate = (h.json() or {}).get("plate")
+        self.registry.set_plate(serial, plate)
+        return {"plate": plate}
 
     def post_drying_stop(self, h, m, q, c):
         serial = m.group(1)
@@ -2087,6 +2114,7 @@ class App:
             ("POST", r"/api/printers/([^/]+)/drying", w(self.post_drying)),
             ("POST", r"/api/printers/([^/]+)/drying/stop", w(self.post_drying_stop)),
             ("POST", r"/api/printers/([^/]+)/light", w(self.post_printer_light)),
+            ("POST", r"/api/printers/([^/]+)/plate", w(self.post_printer_plate)),
             ("POST", r"/api/jobs", self.post_job),
             ("GET", r"/api/jobs/" + JOB_ID, self.get_slice),
             ("POST", r"/api/jobs/" + JOB_ID + r"/gcode", self.slicer_job(self.s.post_gcode, self.check_gcode)),

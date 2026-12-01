@@ -14,6 +14,26 @@ export function confirmCancel(j) {
     h('div', { class: 'row', style: 'gap:8px' }, btn('Stop print', () => close(true), 'danger'), btn('Keep printing', () => close(false)))));
 }
 export const STATE = { pending_approval: ['Needs approval', 'warn'], queued: ['Queued', ''], sending: ['Sending', 'ok'], starting: ['Starting', 'ok'], printing: ['Printing', 'ok'], drying: ['Drying', 'ok'], done: ['Done', 'ok'], failed: ['Failed', 'err'], cancelled: ['Cancelled', ''] };
+export const PLATES = ['Textured PEI Plate', 'Cool Plate', 'Engineering Plate', 'High Temp Plate', 'Supertack Plate'];
+export const shortPlate = (name) => String(name || '').replace(/ Plate$/, '');
+// The "Plate in the printer" choice of a start. Both lines share one grid cell, so the height is the same in every state.
+export function platePicker(want, have, onChange) {
+  const sel = h('select', { 'data-plate-select': '' }, h('option', { value: '' }, 'Choose the plate'), PLATES.map((x) => h('option', { value: x }, x)));
+  sel.value = have || '';
+  const same = h('small', { 'data-plate-same': '' }, want ? `Sliced for the ${want}.` : 'The file does not say which plate it needs.');
+  const swap = h('small', { 'data-plate-swap': '', style: 'color:var(--warn)' }, `This job is sliced for the ${want}. Swap the plate, then choose it here.`);
+  const line = h('div', { style: 'display:grid' }, same, swap);
+  for (const s of [same, swap]) s.style.gridArea = '1 / 1';
+  const ok = () => !!sel.value && (!want || sel.value === want);
+  const draw = () => {
+    const bad = !!want && !!sel.value && sel.value !== want;
+    same.style.visibility = bad ? 'hidden' : '';
+    swap.style.visibility = bad ? '' : 'hidden';
+  };
+  sel.addEventListener('change', () => { draw(); onChange?.(); });
+  draw();
+  return { sel, line, ok, draw };
+}
 // Open requests for a nozzle or spool change block a job; the hub sends them with the job.
 const waitText = (j) => (j.requests?.length ? 'Waiting for ' + j.requests.map((r) => r.wait).join(' and ') : '');
 const askedBy = (j) => (j.requests || []).map((r) => r.user_name + (r.note ? ': ' + r.note : '')).join('; ');
@@ -39,9 +59,9 @@ export function expectedText(j, now = Date.now()) {
 
 // What a job needs from the rest of the page, read from the printer list (api.printers()).
 function env(ctx, printers) {
-  const names = {}, models = {}, installed = {}, starts = {};
+  const names = {}, models = {}, installed = {}, starts = {}, plates = {};
   for (const p of printers || []) {
-    names[p.serial] = p.name; models[p.serial] = p.model; installed[p.serial] = p.nozzle?.diameter;
+    names[p.serial] = p.name; models[p.serial] = p.model; installed[p.serial] = p.nozzle?.diameter; plates[p.serial] = p.plate || '';
     if (p.start && p.start_job) starts[p.start_job] = p.start;
   }
   const label = (target) => (target === 'any' ? 'Any compatible printer' : names[target] || target);
@@ -55,7 +75,15 @@ function env(ctx, printers) {
     if (!have.length || have.some((d) => !d || Number(d) === Number(j.nozzle))) return '';
     return `This job needs a ${j.nozzle} mm nozzle; the printer has ${have[0]} mm.`;
   }
-  return { names, models, starts, label, isAdminFor, isOwn, nozzleWhy };
+  // Why a waiting job may not fit the printer's plate. An unknown plate shows nothing here; the start dialog asks for it.
+  function plateWhy(j) {
+    if (!j.bed || j.kind === 'dry') return '';
+    const serials = j.target === 'any' ? Object.keys(models).filter((s) => models[s] === j.model) : [j.target];
+    const have = serials.map((s) => plates[s]);
+    if (!have.length || have.some((x) => !x || x === j.bed)) return '';
+    return `This job is sliced for the ${j.bed}; the printer has the ${have[0]}.`;
+  }
+  return { names, models, starts, plates, label, isAdminFor, isOwn, nozzleWhy, plateWhy };
 }
 
 // A failed call puts the box back, because the unchanged list is not redrawn.
@@ -102,17 +130,21 @@ export function startDialog(ctx, j, o) {
     const sure = h('input', { type: 'checkbox' });
     const sel = h('select', null, candidates.map(([s, n]) => h('option', { value: s }, n)));
     const steps = h('div');  // the steps of the start while the request runs
+    const sync = () => (go.disabled = !sure.checked || !pick.ok());
+    const pick = platePicker(j.bed, e.plates[sel.value], sync);
     const go = btn('Start print', async () => {
       go.disabled = true;
       const stop = watchStart(sel.value, steps);
-      const done = await attempt(() => api.startJob(sel.value, j.id), 'Starting');
+      const done = await attempt(() => api.startJob(sel.value, j.id, pick.sel.value), 'Starting');
       stop();
-      if (done) { close(true); o.refresh(); } else go.disabled = !sure.checked;
+      if (done) { close(true); o.refresh(); } else sync();
     }, 'primary', { disabled: true });
-    sure.addEventListener('change', () => (go.disabled = !sure.checked));
+    sure.addEventListener('change', sync);
+    sel.addEventListener('change', () => { pick.sel.value = e.plates[sel.value] || ''; pick.draw(); sync(); });
     return h('div', { class: 'body' }, h('p', { class: 'muted', style: 'margin:0' }, j.name || j.source),
       j.target === 'any' && field('Printer', sel),
       j.target !== 'any' && h('p', { style: 'margin:0' }, 'Printer: ', h('b', null, e.label(j.target)), h('span', { hidden: true }, sel)),
+      field('Plate in the printer', pick.sel), pick.line,
       h('label', { class: 'check' }, sure, h('span', null, h('b', null, 'Plate is clear'), h('br'), h('small', null, 'The last print is removed and the right filament is loaded.'))), go, steps);
   });
 }
@@ -159,6 +191,7 @@ export function jobRow(j, o) {
   if (pending && admin) acts.push(btn('Approve', () => act('approve', undefined, 'Approved'), 'sm primary'), btn('Reject', () => act('reject', undefined, 'Rejected'), 'sm danger'));
   const blocked = waiting ? waitText(j) : '';
   const why = blocked ? blocked + '.' : waiting ? e.nozzleWhy(j) : '';
+  const plateWhy = waiting ? e.plateWhy(j) : '';
   if (waiting && admin) acts.push(btn('Start', () => startDialog(ctx, j, o), 'sm', { disabled: !!why, title: why || null }), btn('Skip', () => act('skip', undefined, 'Skipped'), 'sm'),
     j.kind !== 'dry' && btn('Move…', () => moveDialog(ctx, j, o), 'sm'));
   const { lines, toggle, tag } = startLines(j, o);
@@ -174,13 +207,15 @@ export function jobRow(j, o) {
     h('div', { class: 'main' },
       h('div', { class: 'row between' }, h('span', { class: 'title', title: j.name || j.source || j.file }, h('a', { href: '#/queue/' + j.id }, j.name || j.source || j.file)),
         h('span', { class: 'row', style: 'gap:6px' }, blocked ? h('span', { title: why, 'data-blocked-pill': '' }, pill('Blocked', 'warn'))
-          : why && h('span', { title: why, 'data-nozzle-pill': j.nozzle }, pill(`needs ${j.nozzle} nozzle`, 'warn')), pill(stl, cls))),
+          : why && h('span', { title: why, 'data-nozzle-pill': j.nozzle }, pill(`needs ${j.nozzle} nozzle`, 'warn')),
+        plateWhy && h('span', { title: plateWhy, 'data-plate-pill': j.bed, style: 'display:inline-flex' }, pill('Wrong plate', 'warn')), pill(stl, cls))),
       h('div', { class: 'sub' },
         tl ? date : who,
         j.grams != null && h('span', null, j.grams.toFixed(0) + ' g'),
         j.cost != null && h('span', null, money(j.cost)),
         // The blocked text takes what is left of the line, so it never adds a line.
         blocked && h('span', { 'data-blocked': '', title: `${blocked} · asked by ${askedBy(j)}`, style: 'flex:1 1 0;min-width:0;color:var(--warn);overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, `${blocked} · asked by ${askedBy(j)}`),
+        j.bed && j.kind !== 'dry' && h('span', { 'data-bed': '', title: j.bed }, shortPlate(j.bed)),
         j.kind === 'dry' && h('span', null, `${unitName(j.dry)} · ${j.dry.temp}°C · ${j.dry.hours} h`),
         j.options?.timelapse && h('span', null, 'timelapse'),
         j.options?.quiet && h('span', null, 'quiet'),
@@ -209,9 +244,11 @@ export function jobRow(j, o) {
 export function startCard(j, o) {
   if (j.state !== 'queued') return null;
   const e = env(o.ctx, o.printers), { lines, toggle, tag } = startLines(j, o);
-  const blocked = waitText(j), why = blocked ? blocked + '.' : e.nozzleWhy(j);
+  const blocked = waitText(j), why = blocked ? blocked + '.' : e.nozzleWhy(j), plateWhy = e.plateWhy(j);
   return h('section', { class: 'card stack', style: 'gap:6px', 'data-start-card': '' }, h('div', { class: 'row between' }, h('h2', { style: 'margin:0' }, 'Start'),
-    blocked ? pill('Blocked', 'warn') : why && pill(`needs ${j.nozzle} nozzle`, 'warn')),
+    h('span', { class: 'row', style: 'gap:6px' }, blocked ? pill('Blocked', 'warn') : why && pill(`needs ${j.nozzle} nozzle`, 'warn'),
+      plateWhy && pill('Wrong plate', 'warn'))),
+  plateWhy && h('small', { style: 'color:var(--warn);overflow-wrap:anywhere' }, plateWhy),
   why && h('small', { style: 'color:var(--warn);overflow-wrap:anywhere' }, blocked ? `${blocked} · asked by ${askedBy(j)}` : why),
   lines, toggle, tag);
 }

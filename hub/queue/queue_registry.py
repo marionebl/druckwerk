@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 
+PLATES = ("Textured PEI Plate", "Cool Plate", "Engineering Plate", "High Temp Plate", "Supertack Plate")  # as the slicer names them
 NOZZLE_SIZES = ("0.2", "0.4", "0.6", "0.8")  # mm, the sizes the printers take
 FIELDS = ("name", "model", "account", "prefix", "plate_type", "nozzles", "pause_entities", "electricity_kwh_price", "owner")  # owner: HA user id or ""
 
@@ -90,6 +91,16 @@ class Registry:
                 self.removed.remove(serial)
                 write_json(self.removed_path, self.removed)
         return dict(entry, serial=serial)
+
+    def set_plate(self, serial, plate):
+        """The build plate in the printer; the other fields stay."""
+        if plate not in PLATES:
+            raise ValueError("plate must be one of: " + ", ".join(PLATES))
+        with self.lock:
+            if serial not in self.printers:
+                raise ValueError("unknown printer")
+            self.printers[serial]["plate_type"] = plate
+            write_json(self.path, self.printers)
 
     def set_owner(self, serial, user_id):
         """The owner (an HA user id, "" for none) administers this printer. Ownership belongs to the printer, not to a grant."""
