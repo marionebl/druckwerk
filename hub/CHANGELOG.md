@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.56.0 (unreleased)
+
+- Google Drive archive: with a Drive connected (Setup, last step), the sliced file of each finished print moves to the Drive folder `Druckwerk` and the share copy is removed. This keeps the nightly backup under the Home Assistant Cloud limit, since the share is in the backup and `backup_exclude` cannot reach it. History download, 3D preview and reprint fetch the file back on demand into `/data/drive` (newest 10 files, up to 500 MB).
+- Sign-in uses the Google device flow with the `drive.file` scope only. Needs the app options `drive_client_id` and `drive_client_secret` (an OAuth client of type "TVs and Limited Input devices"). Queued, failed and cancelled jobs are never archived. Without a connection nothing changes.
+- New routes `POST /api/setup/drive/connect` and `DELETE /api/setup/drive` (HA admins); `GET /api/setup` gains `drive`. The backup leaves out `/data/drive`.
+
 ## 3.55.0 (unreleased)
 
 - App backup: leaves out the slicer jobs (`/data/jobs`, the last 10 slices) and the fetched printer cloud files (`/data/cloud`, up to 500 MB). The app makes both again on demand. A restored backup has no slicer jobs, and the History fetches a cloud file again when it needs it.

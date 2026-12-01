@@ -1,5 +1,5 @@
 name: Druckwerk
-version: "3.55.0"
+version: "3.56.0"
 slug: druckwerk
 # Built and pushed by .github/workflows/hub.yml on main; HA pulls <image>:<version>.
 image: ghcr.io/marionebl/druckwerk-{arch}
@@ -19,12 +19,15 @@ map: ["share:rw", "media:rw"]
 panel_admin: true
 watchdog: http://[HOST]:8098/api/health
 # Supervisor matches these against the host path of the app's /data. Slicer jobs and fetched cloud files are
-# copies that the app makes again on demand, so the backup leaves them out.
+# copies that the app makes again on demand, so the backup leaves them out. The same holds for files fetched back from Drive.
 backup_exclude:
   - "*_druckwerk/jobs/*"
   - "*_druckwerk/cloud/*"
+  - "*_druckwerk/drive/*"
 options:
   plates_repo: marionebl/druckwerk-plates
 schema:
   plates_repo: str
   plates_token: password?
+  drive_client_id: str?
+  drive_client_secret: password?

@@ -150,7 +150,7 @@ class AutoStart:
             return "the AMS is drying"
         if job.get("kind") == "dry":
             return None
-        path = os.path.join(app.share, job["file"])
+        path = app.job_file(job) or os.path.join(app.share, job["file"])
         need = job.get("filaments") or self.file_filaments(path)
         if need and not q._filaments_fit(dict(job, filaments=need), serial):
             return "the loaded filament does not match the job" + (" (re-reading the empty AMS slots)" if self.reread(serial) else "")

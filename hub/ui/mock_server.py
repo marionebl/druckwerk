@@ -31,6 +31,15 @@ CUBE = open(os.path.join(os.path.dirname(HERE), "tests", "fixtures", "cube20.stl
 LIVE_LOG = []  # start times of live camera streams
 NOW = time.time
 
+# MOCK_DRIVE: "none" (no client id), "off" (configured, not connected; the default) or "on" (connected).
+DRIVE = {"configured": os.environ.get("MOCK_DRIVE", "off") != "none", "connected": os.environ.get("MOCK_DRIVE") == "on", "pending": None}
+
+
+def drive_out():
+    return {"configured": DRIVE["configured"], "connected": DRIVE["connected"], "pending": DRIVE["pending"],
+            "archived": 14 if DRIVE["connected"] else 0, "error": ""}
+
+
 IDENT = {
     "admin": {"user_id": "u-alex", "name": "Alex Admin", "is_admin": True, "setup_done": True},
     "admin-new": {"user_id": "u-alex", "name": "Alex Admin", "is_admin": True, "setup_done": False},
@@ -1091,7 +1100,18 @@ class H(BaseHTTPRequestHandler):
         if path == "api/integration":
             return ok({"url": "http://local-druckwerk:8099", "secret": "mock-secret-" + "0" * 20, "connected": False})
         if path == "api/setup" and m == "GET":
-            return ok({"accounts": SETUP["accounts"], "printers": list(SETUP["printers"].values())})
+            return ok({"accounts": SETUP["accounts"], "printers": list(SETUP["printers"].values()), "drive": drive_out()})
+        if path == "api/setup/drive/connect" and m == "POST":
+            if not DRIVE["configured"]:
+                raise Err(400, "drive_client_id and drive_client_secret are not set in the app configuration")
+            DRIVE["pending"] = {"user_code": "WDJB-MJHT", "verification_url": "https://www.google.com/device", "expires_at": NOW() + 1800}
+            return ok({"user_code": "WDJB-MJHT", "verification_url": "https://www.google.com/device", "expires_in": 1800})
+        if path == "api/setup/drive/approve" and m == "POST":  # test hook: the person entered the code at Google
+            DRIVE.update(pending=None, connected=True)
+            return ok({})
+        if path == "api/setup/drive" and m == "DELETE":
+            DRIVE.update(pending=None, connected=False)
+            return ok({"ok": True})
         if path == "api/setup/login/start":
             b = J(); em = b.get("email", "")
             if not em or not b.get("password"):

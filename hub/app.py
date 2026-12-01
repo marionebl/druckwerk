@@ -27,6 +27,7 @@ import externals
 import files
 import filament
 from frames import Frames
+from gdrive import Drive, DriveError
 import history
 from httplen import content_length
 import nozzles
@@ -207,11 +208,12 @@ class App:
         self.remotes = Remotes(data_dir, clock, lambda serial: bool(self.registry.get(serial)), log=log)
         slicer.extra_printers = self.remote_slicer_printers
         self.access = Access(self.registry, self.grants, self.get_user)
+        self.drive = Drive(self)
         self.queue = Queue(self.registry, data_dir, self.state, self._call_service, self.get_trays, clock=clock,
                            job_allowed=self.access.job_allowed, dry=Drying(self), send_print=self.send_print,
                            get_nozzle=self.installed_diameter, get_requests=self.job_requests,
                            get_start_state=lambda e: self.state(e, START_STATUS_AGE),
-                           on_drop=self.drop_job_files, has_file=lambda j: os.path.isfile(self.share_path(j)),
+                           on_drop=self.drop_job_files, has_file=lambda j: os.path.isfile(self.share_path(j)) or self.drive.has(j),
                            busy_until=self.busy_until, set_speed=self.set_speed, stop_print=self.stop_print)
         self.plates_inbox = None  # set by hub.py when the app has a plates token
         self.media_roots = list(MEDIA_ROOTS)
@@ -424,6 +426,9 @@ class App:
         data = dict(data)
         if not os.path.isabs(data["file"]):
             data["file"] = os.path.join(self.share, data["file"])
+            if not os.path.isfile(data["file"]):  # an archived job's file comes back from Drive
+                job = next((j for j in self.queue.jobs + self.queue.history if j.get("file") == os.path.basename(data["file"])), None)
+                data["file"] = (job and self.job_file(job)) or data["file"]
         return self.sender.print_file(data)
 
     def bridge_printers(self):
@@ -691,10 +696,8 @@ class App:
         with self.queue.lock:
             job["spools_used"], job["cost"] = used, cost
             self.queue._save()
-        try:  # the shared copy is only needed until the print is done; retry is for failed jobs
-            os.remove(os.path.join(self.share, job["file"]))
-        except OSError:
-            pass
+        if not self.drive.connected():  # with Drive the ticker archives the file first, then removes the copy
+            self.remove(os.path.join(self.share, job["file"]))
 
     def discovery(self):
         """Supervisor discovery message that hands the integration host, ports and secret."""
@@ -743,6 +746,7 @@ class App:
             log("sync: %s" % e)
         self.autostart.tick()
         self.frames.tick()
+        self.drive.tick()
 
     def run_ticker(self, stop, every):
         self.try_auto_register()  # at startup, before the first wait
@@ -856,7 +860,18 @@ class App:
         return {"accounts": [{"id": a["id"], "email": a["email"], "logged_in": a.get("logged_in", True),
                               "daemon_running": bool((a.get("daemon") or {}).get("running"))} for a in health["accounts"]],
                 "printers": printers,
-                "plates_inbox": self.plates_inbox.status() if self.plates_inbox else {"enabled": False}}
+                "plates_inbox": self.plates_inbox.status() if self.plates_inbox else {"enabled": False},
+                "drive": self.drive.status()}
+
+    def drive_connect(self, h, m, q, c):
+        try:
+            return self.drive.start()
+        except DriveError as e:
+            raise HttpError(e.status or 400, str(e))
+
+    def drive_disconnect(self, h, m, q, c):
+        self.drive.disconnect()
+        return {"ok": True}
 
     @staticmethod
     def config_view(p):
@@ -1066,6 +1081,13 @@ class App:
     def share_path(self, job):
         return os.path.join(self.share, os.path.basename(job.get("file") or ""))
 
+    def job_file(self, job):
+        """Local path of a job's sliced file: the share copy, else an archived copy from the Drive cache or Drive; None when gone."""
+        if not job.get("file"):
+            return None
+        path = self.share_path(job)
+        return path if os.path.isfile(path) else self.drive.fetch(job)
+
     def drop_job_files(self, job):
         """A cancelled, rejected or aged-out job: remove its share copy, plate picture and saved settings.
         A printer's last sent file stays: the integration's picture reads it (hub/slicer/server.py post_print)."""
@@ -1077,6 +1099,7 @@ class App:
             self.remove(share)
         self.remove(os.path.join(self.data_dir, "plates", job["id"] + ".png"))
         self.remove(self.saved_settings_path(job["id"]))
+        self.drive.forget(job)
 
     @staticmethod
     def remove(path):
@@ -1143,8 +1166,8 @@ class App:
         if sj and os.path.isfile(sj.get("model") or ""):
             out["model"] = (sj["model"], os.path.basename(sj.get("filename") or sj["model"]))
         path = (self.kept_slice(it) or {}).get("result")
-        if not path and job.get("file") and os.path.isfile(os.path.join(self.share, os.path.basename(job["file"]))):
-            path = os.path.join(self.share, os.path.basename(job["file"]))
+        if not path and job:
+            path = self.job_file(job)
         if not path:
             try:
                 path = self.cloud_file(it)
@@ -1178,7 +1201,7 @@ class App:
         job = next((j for j in snap["jobs"] + snap["history"] if j["id"] == jid), None)
         if not job or not job.get("file"):
             raise NotFound("no such job")
-        self.send_gcode(h, os.path.join(self.share, os.path.basename(job["file"])))
+        self.send_gcode(h, self.job_file(job) or self.share_path(job))
 
     def send_gcode(self, h, path):
         try:
@@ -1251,7 +1274,7 @@ class App:
             self.own(c, sj["id"])
             return self.queue_slice(c, sj, body)
         try:
-            path = self.cloud_file(it)
+            path = (job and self.job_file(job)) or self.cloud_file(it)
         except ValueError as e:
             raise QueueError("No stored file for this print: %s Slice the model again." % e)
         if not self.sliced_file(path):
@@ -1506,7 +1529,7 @@ class App:
                                name=b.get("name"))
         job = api.add(b.get("file"), b.get("source", ""), b.get("target", "any"), b.get("model", ""),
                       b.get("filaments"), b.get("options"), name=b.get("name"))
-        self.stamp_nozzle(job, os.path.join(self.share, job["file"]))
+        self.stamp_nozzle(job, self.job_file(job) or self.share_path(job))
         return job
 
     def stamp_nozzle(self, job, path, diameter=None):
@@ -2074,6 +2097,8 @@ class App:
             ("GET", r"/api/setup", w(self.get_setup, "ha_admin")),
             ("POST", r"/api/setup/login/start", w(self.login("start"), "ha_admin")),
             ("POST", r"/api/setup/login/code", w(self.login("code"), "ha_admin")),
+            ("POST", r"/api/setup/drive/connect", w(self.drive_connect, "ha_admin")),
+            ("DELETE", r"/api/setup/drive", w(self.drive_disconnect, "ha_admin")),
             ("DELETE", r"/api/setup/accounts/([a-z0-9_]{1,64})", w(self.delete_account, "ha_admin")),
             ("PUT", r"/api/setup/printers/([A-Za-z0-9_-]{1,40})", w(self.put_printer, "ha_admin")),
             ("DELETE", r"/api/setup/printers/([A-Za-z0-9_-]{1,40})", w(self.delete_printer, "ha_admin")),

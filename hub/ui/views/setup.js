@@ -83,9 +83,43 @@ export async function mount(ctx, root) {
         }, 'primary'), saved && btn('Remove', async () => { if (confirm(`Remove ${p.device_name} from the hub?`) && await attempt(() => api.removePrinter(p.serial), 'Printer removed')) load(); }, 'danger'))));
   }
 
+  // Archive of finished prints on Google Drive. The block keeps one height in every state, so nothing below it moves.
+  function driveBlock() {
+    const box = h('div', { class: 'stack', style: 'gap:8px;min-height:104px;align-content:start' });
+    let timer = null;
+    const again = async () => { data = await api.setup(); render(); };
+    const render = () => {
+      const d = data.drive || { configured: false, connected: false, pending: null, archived: 0, error: '' };
+      const state = d.connected ? 'connected' : d.pending ? 'pending' : d.configured ? 'off' : 'none';
+      const body = [h('b', null, 'Google Drive archive')];
+      if (state === 'none') body.push(h('p', { class: 'muted', style: 'margin:0' }, 'Add drive_client_id and drive_client_secret in the app configuration to move finished prints to your Google Drive.'));
+      if (state === 'off') body.push(h('p', { class: 'muted', style: 'margin:0' }, 'Finished prints move to a Druckwerk folder in your Google Drive, so the backup stays small. Active jobs stay local.'),
+        h('div', null, btn('Connect Google Drive', async () => { if (await attempt(() => api.driveConnect())) again(); }, 'primary sm')));
+      if (state === 'pending') {
+        const url = /^https:\/\//.test(d.pending.verification_url) ? d.pending.verification_url : '';
+        body.push(h('p', { style: 'margin:0' }, 'Open ', url ? h('a', { href: url, target: '_blank', rel: 'noopener' }, url.replace(/^https:\/\//, '')) : 'the Google address',
+          ' and enter ', h('span', { class: 'secret', style: 'padding:2px 8px' }, d.pending.user_code)),
+          h('small', { class: 'muted' }, 'Waiting for you to confirm in Google.'));
+      }
+      if (state === 'connected') body.push(h('div', { class: 'row' }, pill('Connected', 'ok'), h('span', { class: 'muted' }, `${d.archived} print${d.archived === 1 ? '' : 's'} archived`),
+        btn('Disconnect', async () => { if (confirm('Disconnect Google Drive? Archived prints stay in your Drive and cannot be fetched back until you connect again.') && await attempt(() => api.driveDisconnect(), 'Disconnected')) again(); }, 'sm danger')));
+      if (d.error) body.push(h('small', { style: 'color:var(--err)' }, d.error));
+      clear(box, ...body);
+      clearTimeout(timer);
+      if (state === 'pending') timer = setTimeout(async () => { // the app signs in by itself once the code is entered
+        if (!box.isConnected) return;
+        try { data = await api.setup(); } catch { /* the next poll tries again */ }
+        if (box.isConnected) render();
+      }, 3000);
+    };
+    render();
+    return box;
+  }
+
   async function doneStep() {
     const sec = h('section', { class: 'card stack' }, h('h2', { style: 'margin:0' }, 'All set'),
-      h('p', { class: 'muted', style: 'margin:0' }, `${data.printers.filter((p) => p.configured).length} printer(s) configured. Give friends access under Access.`));
+      h('p', { class: 'muted', style: 'margin:0' }, `${data.printers.filter((p) => p.configured).length} printer(s) configured. Give friends access under Access.`),
+      driveBlock());
     try {
       const i = await api.integration(); const shown = h('span', { class: 'secret' }, '•'.repeat(16));
       let open = false;
