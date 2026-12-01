@@ -57,21 +57,24 @@ PRINTERS = {
               tray(2, "PLA", "E4572E", "Sunlu PLA Red", 14, "5002"), tray(3, "", "", "", -1)]},
               {"unit": 1, "humidity_index": 2, "temp": 31, "trays": [tray(0, "TPU", "222222", "TPU 95A Black", 73, "5003")]}],
           "external": None, "hms": [], "nozzle": {"diameter": "0.4", "type": "hardened_steel"},
-          "nozzles": [{"diameter": "0.4", "type": "hardened_steel"}, {"diameter": "0.6", "type": "hardened_steel"}]},
+          "nozzles": [{"diameter": "0.4", "type": "hardened_steel"}, {"diameter": "0.6", "type": "hardened_steel"}],
+          "plate": "High Temp Plate"},
     P1S: {"serial": P1S, "name": "Office P1S", "model": "P1S", "online": True, "status": "idle", "stage": "idle",
           "progress": 0, "remaining_min": 0, "layer": 0, "total_layers": 0, "nozzle_temp": 31, "nozzle_target": 0,
           "bed_temp": 29, "bed_target": 0, "chamber_temp": 27, "task_name": "", "active_tray": None,
           "ams": [{"unit": 0, "humidity_index": 5, "temp": 24, "trays": [
               tray(0, "PLA", "2E2E2E", "Generic PLA Black", 95), tray(1, "PLA", "F2C94C", "Generic PLA Yellow", 40),
               tray(2, "", "", "", -1), tray(3, "", "", "", -1)]}],
-          "external": None, "hms": [], "nozzle": {"diameter": "0.4", "type": "stainless_steel"}, "nozzles": [{"diameter": "0.4", "type": "stainless_steel"}]},
+          "external": None, "hms": [], "nozzle": {"diameter": "0.4", "type": "stainless_steel"}, "nozzles": [{"diameter": "0.4", "type": "stainless_steel"}],
+          "plate": None},
     X1C: {"serial": X1C, "name": "Garage X1C", "model": "X1C", "online": False, "status": "offline", "stage": "offline",
           "progress": 0, "remaining_min": 0, "layer": 0, "total_layers": 0, "nozzle_temp": 22, "nozzle_target": 0,
           "bed_temp": 21, "bed_target": 0, "chamber_temp": 21, "task_name": "", "active_tray": None, "ams": [],
           "external": {"type": "PLA", "colour": "3FB68B", "name": "Spool on holder"},
           "hms": [{"code": "0300-0100-0001-0007", "severity": "serious", "text": "The nozzle temperature is abnormal; the heater may be loose.",
-                   "url": "https://example.com/hms/0300_0100_0001_0007"}], "nozzle": None, "nozzles": []},
+                   "url": "https://example.com/hms/0300_0100_0001_0007"}], "nozzle": None, "nozzles": [], "plate": None},
 }
+PLATES = ["Textured PEI Plate", "Cool Plate", "Engineering Plate", "High Temp Plate", "Supertack Plate"]
 T0 = {H2S: NOW() - 58 * 60}
 # Test hooks the UI check switches: a printer whose camera answers 502, one whose AMS slots are all empty, what was sent.
 CAMERA_DOWN, EMPTY_AMS, MOCK_SLICES, MOCK_LIGHT, LIGHT_LAG = set(), set(), [], [], [0]
@@ -103,6 +106,8 @@ def job(id_, file, target, owner, state, model="", **kw):
                                         "layer_inspect": False, "nozzle_offset_cali": False, "bed_type": "auto", "ext_change_assist": False, "quiet": False},
          "state": state, "error": None, "created_at": NOW() - 3600 * kw.pop("age", 2), "owner_user_id": owner, "owner_name": USERS[owner],
          "plate_png": f"api/queue/{id_}/plate.png"}
+    if state in ("queued", "pending_approval"):  # the hub's snapshot gives only waiting jobs their plate
+        j["bed"] = "Textured PEI Plate"
     j.update(kw)
     return j
 
@@ -115,9 +120,11 @@ JOBS = [
     job("a00000000004", "bracket_shelf_left.gcode.3mf", "any", "u-jonas", "queued", model="P1S", grams=71.4, cost=1.62),
     job("a00000000005", "toy_dragon_articulated.gcode.3mf", P1S, "u-lena", "pending_approval", grams=96.0, cost=2.10),
     job("a00000000006", "drawer_divider_s_2026-11-27_v4b_p1s_better_2629fa.gcode.3mf", P1S, "u-alex", "queued", grams=8.9, cost=0.22),
-    job("a00000000007", "vase_wide_walls.gcode.3mf", H2S, "u-alex", "queued", grams=30.0, cost=0.66, nozzle="0.6"),  # the printer has 0.4
+    job("a00000000007", "vase_wide_walls.gcode.3mf", H2S, "u-alex", "queued", grams=30.0, cost=0.66, nozzle="0.6", bed="High Temp Plate"),  # the printer has 0.4
 ]
 JOBS[1]["name"] = "Cable clips for the desk"
+JOBS[2]["bed"] = "High Temp Plate"  # the printer has the High Temp Plate
+JOBS[3]["bed"] = None  # a file that does not say
 # Expected starts: now, later today, tomorrow, unknown (a job for any printer).
 for _i, _off in ((1, 0), (2, 2 * 3600), (6, 26 * 3600), (5, 3 * 3600)):
     JOBS[_i]["expected_start"] = NOW() + _off
@@ -734,6 +741,17 @@ class H(BaseHTTPRequestHandler):
             if r.group(1) in CAMERA_DOWN:
                 raise Err(502, "waiting for camera URL callback")
             return svg(camera_svg(PRINTERS[r.group(1)]))
+        r = re.fullmatch(r"api/printers/([^/]+)/plate", path)
+        if r and m == "POST":
+            b = J()
+            if r.group(1) not in visible(ident):
+                raise Err(404, "no such printer")
+            if not admin:
+                raise Err(403, "rule: only an admin of the printer can set its build plate")
+            if b.get("plate") not in PLATES:
+                raise Err(400, "plate must be one of: " + ", ".join(PLATES))
+            PRINTERS[r.group(1)]["plate"] = b["plate"]
+            return ok({"plate": b["plate"]})
         r = re.fullmatch(r"api/printers/([^/]+)/(start-next|start)", path)
         if r and m == "POST":
             s, b = r.group(1), J()
@@ -753,6 +771,13 @@ class H(BaseHTTPRequestHandler):
                 return ok(nxt)
             if b.get("plate_clear") is not True:
                 raise Err(409, "confirm that the plate is clear")
+            if b.get("plate") in PLATES:
+                PRINTERS[s]["plate"] = b["plate"]
+            want, have = nxt.get("bed"), PRINTERS[s].get("plate")
+            if want and not have:
+                raise Err(409, "Set the build plate of this printer first: this job is sliced for the %s." % want)
+            if want and want != have:
+                raise Err(409, "This job is sliced for the %s; the printer has the %s." % (want, have))
             nxt.update(state="printing", printer=s, started_at=NOW())
             return ok(nxt)
         r = re.fullmatch(r"api/printers/([^/]+)/drying(/stop)?", path)

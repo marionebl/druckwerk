@@ -65,13 +65,14 @@ def make_routes(q, access=None, is_internal=lambda h: False, caller_of=None):
 
     def start_next(h, m, api):
         b = h.json()
-        return api.start(m.group(1), plate_clear=b.get("plate_clear"), confirmed=b.get("confirmed"))
+        return api.start(m.group(1), plate_clear=b.get("plate_clear"), confirmed=b.get("confirmed"), plate=b.get("plate"))
 
     def start_job(h, m, api):
         b = h.json()
         if not b.get("job_id"):
             raise ValueError("job_id is required")
-        return api.start(m.group(1), plate_clear=b.get("plate_clear"), job_id=b["job_id"], confirmed=b.get("confirmed"))
+        return api.start(m.group(1), plate_clear=b.get("plate_clear"), job_id=b["job_id"], confirmed=b.get("confirmed"),
+                         plate=b.get("plate"))
 
     def grants_add(h, m, api):
         b = h.json()

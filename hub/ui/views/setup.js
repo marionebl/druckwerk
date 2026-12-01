@@ -50,7 +50,8 @@ export async function mount(ctx, root) {
     const f = {
       name: h('input', { type: 'text', value: c.name || p.device_name || '' }),
       prefix: h('input', { type: 'text', value: c.ha_prefix || p.suggested_prefix || '', placeholder: 'e.g. workshop_h2s' }),
-      plate: h('select', null, PLATES.map((x) => h('option', { selected: x === (c.plate || PLATES[0]) }, x))),
+      // No default plate: a guess here would let a job start on a plate that is not in the printer.
+      plate: h('select', null, h('option', { value: '', selected: !c.plate }, 'Not set'), PLATES.map((x) => h('option', { selected: x === c.plate }, x))),
       pause: h('input', { type: 'text', value: (c.pause_entities || []).join(', '), placeholder: 'switch.printer_power, input_boolean.pause_printing' }),
       price: h('input', { type: 'number', step: '0.01', min: 0, value: c.electricity_kwh_price || '' }),
       owner: h('select', { 'data-field': 'owner' }, h('option', { value: '' }, 'No owner')),
