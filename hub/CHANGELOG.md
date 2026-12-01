@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.55.0 (unreleased)
+
+- App backup: leaves out the slicer jobs (`/data/jobs`, the last 10 slices) and the fetched printer cloud files (`/data/cloud`, up to 500 MB). The app makes both again on demand. A restored backup has no slicer jobs, and the History fetches a cloud file again when it needs it.
+
 ## 3.54.1
 
 - Tests only: `hub/queue/tests/test_plate.py` is now `test_plate_type.py`. Its name was the same as `hub/tests/test_plate.py`, so one pytest run over both test folders stopped at collection. No change to the app.
