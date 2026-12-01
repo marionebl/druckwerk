@@ -555,8 +555,8 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
  } // extern "C"
 diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
 --- a/src/agent.rs	2026-11-30 18:06:59.477299007 +0000
-+++ b/src/agent.rs	2026-12-01 18:30:25.266608397 +0000
-@@ -45,6 +45,24 @@
++++ b/src/agent.rs	2026-12-01 20:57:38.876401811 +0000
+@@ -45,6 +45,33 @@
      pub timelapse: bool,
      #[serde(default = "default_true")]
      pub use_ams: bool,
@@ -576,12 +576,21 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
 +    pub ext_change_assist: bool,
 +}
 +
++/// BambuStudio publishes "pushing" requests (pushall, start) at QoS 0 and print commands at QoS 1.
++/// Live 2026-12-01: a QoS 1 pushall waited for its PUBACK while the plugin stopped reading MQTT.
++fn qos_for(json: &str) -> i32 {
++    match serde_json::from_str::<serde_json::Value>(json) {
++        Ok(v) if v.get("pushing").is_some() => 0,
++        _ => 1,
++    }
++}
++
 +fn default_bed_type() -> String {
 +    "auto".into()
  }
  
  fn default_project_name() -> String {
-@@ -237,6 +255,17 @@
+@@ -237,6 +264,17 @@
          } else {
              eprintln!("shim: resolved all {resolved}/{expected} symbols");
          }
@@ -599,7 +608,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
  
          // Set SSL cert env vars (same as C++ bridge) — needed for uploads
          if std::env::var("CURL_CA_BUNDLE").is_err() {
-@@ -321,7 +350,7 @@
+@@ -321,7 +359,7 @@
      /// Generate a stable UUID device ID from the machine hostname.
      /// This mimics BambuStudio's slicer_uuid — a persistent identifier
      /// that the cloud API requires for request signing.
@@ -608,13 +617,24 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          // Use UUID v5 (SHA-1) with the DNS namespace and hostname
          // to produce a deterministic, stable ID per machine.
          let host = hostname::get()
-@@ -512,19 +541,27 @@
+@@ -503,7 +541,7 @@
+         Ok(())
+     }
+ 
+-    /// Send an MQTT message to a device via cloud (QoS 1).
++    /// Send an MQTT message to a device via cloud (QoS from `qos_for`).
+     ///
+     /// Uses `send_message` (cloud path) matching BambuStudio's
+     /// `cloud_publish_json`.  Falls back to `send_message_to_printer`
+@@ -511,20 +549,28 @@
+     pub fn send_message(&self, device_id: &str, json: &str) -> Result<i32, String> {
          let dev = to_cstring(device_id)?;
          let msg = to_cstring(json)?;
-         // QoS 1 — BambuStudio sends all print commands at QoS 1
+-        // QoS 1 — BambuStudio sends all print commands at QoS 1
 -        let mut ret =
 -            unsafe { ffi::bambu_shim_send_message(self.agent, dev.as_ptr(), msg.as_ptr(), 1) };
-+        let send = || unsafe { ffi::bambu_shim_send_message(self.agent, dev.as_ptr(), msg.as_ptr(), 1) };
++        let qos = qos_for(json);
++        let send = || unsafe { ffi::bambu_shim_send_message(self.agent, dev.as_ptr(), msg.as_ptr(), qos) };
 +        let mut ret = send();
 +        // -4 (SEND_MSG_FAILED): the plugin cannot sign control commands until the device cert is
 +        // installed. BambuStudio installs it after connecting; do the same and retry.
@@ -646,7 +666,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          }
          Ok(ret)
      }
-@@ -551,7 +588,7 @@
+@@ -551,7 +597,7 @@
          let ams_mapping_info = CString::new("").expect("literal contains no NUL");
          let connection_type = CString::new("cloud").expect("literal contains no NUL");
          let print_type = CString::new("from_normal").expect("literal contains no NUL");
@@ -655,7 +675,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
  
          let shim_params = ffi::ShimPrintParams {
              dev_id: dev_id.as_ptr(),
-@@ -570,10 +607,14 @@
+@@ -570,10 +616,14 @@
              task_bed_leveling: if params.bed_leveling { 1 } else { 0 },
              task_flow_cali: if params.flow_cali { 1 } else { 0 },
              task_vibration_cali: if params.vibration_cali { 1 } else { 0 },
@@ -671,7 +691,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          };
  
          let mut result = ffi::ShimPrintResult {
-@@ -652,6 +693,26 @@
+@@ -652,6 +702,26 @@
          &self.state
      }
  
@@ -698,7 +718,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
      /// Raw agent pointer for direct FFI calls.
      pub fn agent_ptr(&self) -> *mut c_void {
          self.agent
-@@ -785,6 +846,24 @@
+@@ -785,6 +855,24 @@
      }
  
      #[test]
@@ -723,7 +743,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
      fn print_request_deserialize_full() {
          let json = r#"{
              "device_id": "DEV1",
-@@ -822,6 +901,12 @@
+@@ -822,6 +910,12 @@
              vibration_cali: true,
              timelapse: false,
              use_ams: true,
@@ -736,6 +756,20 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          };
          let json = serde_json::to_string(&req).unwrap();
          let req2: PrintRequest = serde_json::from_str(&json).unwrap();
+@@ -867,6 +961,13 @@
+     }
+ 
+     #[test]
++    fn qos_is_0_for_pushing_and_1_for_commands() {
++        assert_eq!(qos_for(r#"{"pushing":{"command":"pushall","sequence_id":"0"}}"#), 0);
++        assert_eq!(qos_for(r#"{"print":{"command":"pause","sequence_id":"0"}}"#), 1);
++        assert_eq!(qos_for("not json"), 1);
++    }
++
++    #[test]
+     fn to_cstring_valid() {
+         let result = super::to_cstring("hello");
+         assert!(result.is_ok());
 diff -ruN -x tests -x target a/src/callbacks.rs b/src/callbacks.rs
 --- a/src/callbacks.rs	2026-11-30 18:06:59.477358248 +0000
 +++ b/src/callbacks.rs	2026-11-30 18:07:20.701514197 +0000

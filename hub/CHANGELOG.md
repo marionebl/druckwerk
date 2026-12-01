@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.55.3
+
+- Bridge: status requests (`pushing` messages such as pushall) now go out at MQTT QoS 0, as Bambu Studio sends them. Print commands stay at QoS 1. The 3.55.2 thread dump showed the cause of the `send_message` hangs (live 2026-12-01 20:44 and 20:51 UTC): the daemon's MQTT connection was in CLOSE_WAIT with 35 to 50 KB of unread reports, and every plugin thread waited on a lock. The plugin stopped reading MQTT while a QoS 1 pushall waited for its receipt, and the broker then closed the connection.
+
 ## 3.55.2
 
 - Bridge: before it restarts a hung daemon, the bridge now logs what each daemon thread waits on (thread name, state, kernel wait and syscall, identical threads grouped) and the state of the daemon's TCP sockets (addresses, state, send and receive queue, retransmits, timer). This tells us if the stuck `send_message` call waits on a lock or on the network, and if the MQTT connection to the broker is dead. 3.55.1 (`refresh_connection` every second, like the vendor slicer) did not stop the `send_message` hangs. Live 2026-12-01 19:49 UTC, 3.5 min after start.
