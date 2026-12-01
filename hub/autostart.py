@@ -35,11 +35,11 @@ PROMPT = (
     "there is. Answer not_empty when you see an object of print size on the plate. Answer unsure only when a part of "
     "the plate large enough to hide such an object cannot be seen (too dark, covered, out of frame); a slightly "
     "blurred or partly hidden edge alone is not a reason. Also say which kind of build plate this is. First read the "
-    "printed plate name or marking on the sheet (often near an edge or corner), then judge the surface: textured "
-    "PEI is a fine grainy, powder-coated look, high temp is a smooth dark matte sheet, cool plate is a smooth light "
-    "sheet, engineering is a smooth sheet with a different tint, supertack has a very fine uniform grain. Answer "
-    "unsure for the plate type when the name cannot be read and the surface is ambiguous, and give the confidence "
-    "high only when the printed name or an unmistakable surface decides it.")
+    "printed plate name or marking on the sheet (often near an edge or corner), then judge the surface. "
+    "Textured PEI has a pebbled, powder-coated grain that sparkles with many tiny highlights; a smooth PEI sheet "
+    "(marked smooth or high temp) is high_temp. Cool, engineering and supertack plates are told apart by their printed "
+    "name. Give the confidence high only when you read the name, or for the unmistakable textured PEI grain; a smooth "
+    "sheet without a readable name is medium at most. Answer unsure when neither the name nor the surface decides it.")
 STRUCTURE = {
     "plate": {"description": "empty, not_empty or unsure", "required": True,
               "selector": {"select": {"options": ["empty", "not_empty", "unsure"]}}},
