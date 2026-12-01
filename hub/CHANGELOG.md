@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.53.0
+
+- Bridge: live video and camera stills now run in their own short-lived process. The daemon no longer loads the vendor video library (libBambuSource). It only makes the camera URL. Live 2026-11-30 showed the vendor plugin going silent 1 to 14 minutes after each live stream started, then a plugin call never returned, and the bridge restarted the daemon after about 130 s. Both vendor libraries shared one process, and the video library is the likely cause.
+- The bridge starts the process with `bridge.sh camera live` or `bridge.sh camera snapshot` and gives it the camera URL on stdin. The URL is never put in a command line or a log. The bridge stops the process when the stream ends, when the last viewer leaves, or when it sends no data for 90 s.
+- The daemon route `GET /camera/<serial>/url?full=1` returns the full camera URL. Only the bridge calls it. The route `/api/camera/<serial>/url` does not pass `full`. The old daemon routes `/camera/<serial>/live` and `/camera/<serial>/snapshot` stay, but nothing calls them.
+
 ## 3.52.4
 
 - Bridge: `/status` of a subscribed printer no longer subscribes again when the cached report is older than 10 s. It returns the cached report and sends a plain pushall, at most once per minute. Only a printer that sent nothing for 3 minutes is subscribed again. Live 3.52.3 logged "agent thread stuck in a plugin call command=subscribe_and_pushall" before each run of status timeouts: the H2S reports only every 10 to 20 s while printing, so almost every poll re-subscribed, and after some minutes one subscribe call did not return.
