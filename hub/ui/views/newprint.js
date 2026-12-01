@@ -11,6 +11,7 @@ import { objectCard } from './objectsettings.js';
 import { paintModel } from './paint.js';
 import { paintedCount } from './paintcodes.js';
 import { sliceProgress } from './progress.js';
+import { slotOf } from './jobrow.js';
 import { nozzleRow, chosenNozzle, same as sameNozzle } from './nozzlerow.js';
 
 const QUALITIES = [['good', 'Good', 'Fastest, visible layers'], ['better', 'Better', 'Balanced'], ['best', 'Best', 'Finest detail, slowest']];
@@ -374,8 +375,7 @@ export async function mount(ctx, root) {
         opt('quiet', 'Quiet mode', 'Silent speed level: half speed, about twice the print time')),
       advanced,
       btn([icon('plus', 18), `Add ${QUALITIES.find((x) => x[0] === S.pick)[1]} to queue`], async () => {
-        const any = S.target.startsWith('any:');
-        const r = await attempt(() => api.queueJob(v.id, { target: any ? 'any' : S.target, ...(any ? { model: S.target.slice(4) } : {}), options: S.options, ...(S.name.trim() ? { name: S.name.trim() } : {}) }));
+        const r = await attempt(() => queueVariant(v));
         if (!r) return;
         if (r.remote) {
           toast(`Sent to ${r.host}. It shows in their queue within a minute or two.`, 'ok');
@@ -385,6 +385,32 @@ export async function mount(ctx, root) {
         toast(r.state === 'pending_approval' ? 'Added. An admin needs to approve it first.' : 'Added to the queue', 'ok');
         ctx.go('#/queue');
       }, 'primary'));
+  }
+
+  function queueVariant(v) {
+    const any = S.target.startsWith('any:');
+    return api.queueJob(v.id, { target: any ? 'any' : S.target, ...(any ? { model: S.target.slice(4) } : {}), options: S.options, ...(S.name.trim() ? { name: S.name.trim() } : {}) });
+  }
+
+  // Reslice for another plate with one click: slice the old quality, queue it where the old job was, then cancel the old job.
+  // A failed step stops with its error; the old job is cancelled last, so it stays until the new one is queued.
+  async function autoReslice(oldId) {
+    try {
+      if (!S.target) throw new Error('The printer of this job is no longer available.');
+      await sliceAll();
+      const v = S.variants?.find((x) => x.q === S.pick);
+      if (!v) { if (S.variants) throw new Error(S.variants[0]?.error || 'Slicing failed'); return; }  // sliceAll showed its own error
+      const r = await queueVariant(v);
+      if (r.remote) return;
+      if (oldId) {
+        const q = await api.queue(), old = q.jobs.find((x) => x.id === oldId), slot = old && slotOf(ctx, printers, q.jobs, old);
+        if (!slot) throw new Error('The old job is not waiting any more. The new job is queued at the end.');
+        await api.jobAction(r.id, 'reorder', slot);
+        await api.jobAction(oldId, 'cancel');
+      }
+      toast(oldId ? 'Resliced. The old job is replaced.' : 'Added to the queue', 'ok');
+      ctx.go('#/queue/' + r.id);
+    } catch (e) { fail(e); } finally { S.autoNote = null; if (box.isConnected) draw(); }
   }
 
   // Change requests of the chosen nozzle and spool, made for the job that was just queued (it is blocked until they close).
@@ -401,7 +427,7 @@ export async function mount(ctx, root) {
   function draw() {
     const step = S.pick ? 5 : S.variants ? 4 : S.objects.length && S.target ? 3 : S.objects.length ? 2 : 1;
     if (!everyPrinter.length) return clear(box, empty('You have no printer access yet. Ask an admin for a grant.'));
-    clear(box, stepper(step), plateCard(), S.objects.length > 0 && printerCard(), S.objects.length > 0 && S.target && objectSection(), S.objects.length > 0 && sliceCard(), S.variants && compareCard(), S.pick && queueCard());
+    clear(box, S.autoNote && h('p', { 'data-auto-note': '', style: 'margin:0' }, S.autoNote), stepper(step), plateCard(), S.objects.length > 0 && printerCard(), S.objects.length > 0 && S.target && objectSection(), S.objects.length > 0 && sliceCard(), S.variants && compareCard(), S.pick && queueCard());
     view.update({ objects: S.objects, sel: S.sel, machine: S.machine });
   }
   // Reslice (from a history or queue detail) hands over what the old print had; it is used once.
@@ -412,7 +438,9 @@ export async function mount(ctx, root) {
     Object.assign(S.options, rs.options || {});
     if (BEDS.includes(rs.bed)) S.bed = rs.bed;
     S.prefQ = rs.quality;
-    if (ALL.includes(rs.quality)) S.want.add(rs.quality);
+    if (rs.auto) S.want = new Set([rs.quality]);
+    else if (ALL.includes(rs.quality)) S.want.add(rs.quality);
+    if (rs.auto) S.autoNote = `Reslicing for the ${rs.bed}. The old job is replaced when the new one is queued.`;
     const any = rs.target === 'any' ? 'any:' + rs.printer_model : null;
     S.target = any && models.includes(rs.printer_model) ? any : everyPrinter.some((p) => p.serial === rs.target) ? rs.target : null;
     // The old filament: a library spool, or an AMS tray if it is still loaded; otherwise the default tray stays.
@@ -421,7 +449,7 @@ export async function mount(ctx, root) {
     else if (S.target && t.ams != null && trays().some((x) => trayKey(x) === `${t.ams}:${t.id}`)) S.tray = `${t.ams}:${t.id}`;
     // The stored model is the whole plate as one STL: it comes back as one object, in the pose it was printed in.
     if (!rs.slice_job) toast('The model is no longer stored. Choose it again.', 'info');
-    else api.jobModel(rs.slice_job).then((blob) => addFiles([new File([blob], rs.model || 'model.stl')], { orient: false }).then(loadMachine),
+    else api.jobModel(rs.slice_job).then((blob) => addFiles([new File([blob], rs.model || 'model.stl')], { orient: false }).then(loadMachine).then(() => rs.auto && autoReslice(rs.replace)),
       () => toast('The model is no longer stored. Choose it again.', 'error'));
   }
   // The first printer list may be the cached one, or from a moment the status was unknown (no AMS then). The shell does not

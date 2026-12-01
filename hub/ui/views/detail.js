@@ -1,7 +1,7 @@
 // One layout for a print and its Druckwerk job: used by the history and the queue detail views.
 // Every block is optional; a block with nothing to show is left out.
 import { api } from '../api.js';
-import { h, clear, icon, btn, pill, field, swatch, attempt, dateTime, durSec, money, thumb } from '../util.js';
+import { h, clear, icon, btn, pill, field, swatch, attempt, toast, dateTime, durSec, money, thumb } from '../util.js';
 import { gcodePreview } from './preview.js';
 
 export const OPTION_LABELS = {
@@ -65,6 +65,17 @@ export function reslice(ctx, job, source) {
   const sl = job.slice || {};
   ctx.reslice = { slice_job: job.slice_job, model: sl.model || source?.filename, name: job.name, options: job.options, target: job.target,
     printer_model: job.model, quality: sl.quality, tray: sl.tray, bed: sl.bed };
+  ctx.go('#/new');
+}
+
+// Reslice for the plate the printer has: New print slices the old quality by itself, queues it in the old place and cancels the old job.
+export async function resliceForPlate(ctx, job, plate) {
+  const source = await sliceSource(job), sl = job.slice || {};
+  if (!source) return toast('The model is no longer stored. Choose it again.', 'error');
+  const key = BED_TYPES.find(([, label]) => label === plate)?.[0], opts = job.options || {};
+  ctx.reslice = { slice_job: job.slice_job, model: sl.model || source.filename, name: job.name, target: job.target, printer_model: job.model,
+    options: key && opts.bed_type && opts.bed_type !== 'auto' ? { ...opts, bed_type: key } : opts,
+    quality: sl.quality || 'better', tray: sl.tray, bed: plate, auto: true, replace: job.id };
   ctx.go('#/new');
 }
 

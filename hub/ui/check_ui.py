@@ -1307,10 +1307,62 @@ def check_phone_layout(page, base, ident, go):
     assert not found, f"{len(found)} phone layout problems: " + "; ".join(dict.fromkeys(found))
 
 
+def check_plate_match(page, base, ident, go):
+    """A waiting job shows whether the printer has its plate. A mismatch adds the warning and a one-click reslice for the printer's
+    plate; the row keeps its height; the click opens New print, which slices the old quality for that plate by itself."""
+    if ident != "admin":
+        return
+    setplate = lambda p: page.evaluate("p => fetch('api/printers/%s/plate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ plate: p }) }).then((r) => r.ok)" % H2S, p)
+    row = lambda: page.locator(".job", has_text="Cable clips for the desk")
+    try:
+        assert setplate("Textured PEI Plate")  # the job is sliced for this one
+        go("#/queue", ".job")
+        row().locator("[data-bed]").wait_for()
+        assert row().locator("[data-bed]").get_attribute("data-plate-match") == "yes", "the plate matches"
+        assert row().locator("[data-bed]").get_attribute("title") == "The printer has this plate"
+        assert row().locator("[data-plate-pill]").count() == 0 and row().locator("[data-reslice-plate]").is_hidden(), "no warning, no reslice button"
+        same, width = row_height(page, "Cable clips for the desk"), row().locator("[data-bed]").bounding_box()["width"]
+        assert setplate("High Temp Plate")
+        fresh(page, f"{base}/?as={ident}#/queue")
+        row().locator("[data-bed]").wait_for()
+        assert row().locator("[data-bed]").get_attribute("data-plate-match") == "no", "the plate does not match"
+        assert row().locator("[data-plate-pill]").text_content() == "Wrong plate"
+        button = row().locator("[data-reslice-plate]")
+        assert button.is_visible() and button.text_content() == "Reslice for High Temp", button.text_content()
+        assert abs(row_height(page, "Cable clips for the desk") - same) < 0.5, "the row changes height with the match state"
+        assert abs(row().locator("[data-bed]").bounding_box()["width"] - width) < 0.5, "the plate text changes width"
+        go("#/queue/" + JOB_CLIPS, "[data-start-card]")
+        card = page.locator("[data-start-card]")
+        assert card.locator("[data-plate-match]").get_attribute("data-plate-match") == "no" and card.get_by_role("button", name="Reslice for High Temp").is_visible()
+        go("#/queue", ".job")
+        if not ONLY:
+            return  # the click replaces the job that the next checks use; --only platematch runs it
+        if not HAS_ENGINE:
+            stub_engine(page)
+            page.route("**/api/jobs?name=*", lambda route: (page.wait_for_timeout(1500), route.continue_()))  # the slice takes a moment, so the page can be looked at
+        button.click()
+        hash_is(page, "#/new")
+        page.wait_for_selector("[data-auto-note]", timeout=8000)
+        assert "Reslicing for the High Temp Plate" in page.locator("[data-auto-note]").text_content()
+        page.wait_for_selector(".pobj[data-name='cable_clip_set.stl']", timeout=8000)
+        assert page.locator("select option:checked", has_text="High Temp Plate").count() == 1, "the build plate is the one in the printer"
+        assert [q for q in ("good", "better", "best") if page.locator(f"#variant-chips [data-q={q}][aria-pressed=true]").count()] == ["better"], "the old quality is the only one"
+        waiting = "fetch('api/queue').then((r) => r.json()).then((q) => q.jobs.filter((j) => ['queued', 'pending_approval'].includes(j.state)).map((j) => j.id))"
+        before = page.evaluate(waiting)
+        page.wait_for_function("() => /^#\\/queue\\/[0-9a-f]{12}$/.test(location.hash)", timeout=SLICE_TIMEOUT)
+        new, after = page.evaluate("location.hash.slice(8)"), page.evaluate(waiting)
+        assert new not in before and after.index(new) == before.index(JOB_CLIPS) and JOB_CLIPS not in after, f"the new job takes the old place: {before} -> {after}"
+        assert page.evaluate("fetch('api/queue').then((r) => r.json()).then((q) => q.history.find((j) => j.id === '%s').state)" % JOB_CLIPS) == "cancelled", "the old job is cancelled"
+        for jid, what in ((new, "cancel"), (JOB_CLIPS, "retry")):  # the mock keeps its state for the next window size
+            page.evaluate("([i, w]) => fetch(`api/queue/${i}/${w}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })", [jid, what])
+    finally:
+        setplate("High Temp Plate")
+
+
 P9 = {"double": check_double_submit, "usercache": check_user_switch, "leave": check_engine_leave, "fresh": check_fresh_keeps_plate,
       "restart": check_restart_reloads, "offlinetext": check_offline_text, "upload": check_upload_retry, "variant": check_variant_preview,
       "cover": check_cover_same_origin, "stalekey": check_stale_keyboard, "dryfocus": check_dry_focus, "route": check_route_table,
-      "histtimer": check_history_timer, "evict": check_cache_eviction, "stl": check_stl_trailing, "gl": check_paint_contexts, "phone": check_phone_layout}
+      "histtimer": check_history_timer, "evict": check_cache_eviction, "stl": check_stl_trailing, "gl": check_paint_contexts, "phone": check_phone_layout, "platematch": check_plate_match}
 
 
 def walk(page, ident, base, shot, inject):

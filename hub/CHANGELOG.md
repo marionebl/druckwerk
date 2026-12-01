@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.56.0 (unreleased)
+
+- A waiting job shows whether the build plate of the printer is the one it was sliced for: a check mark when it matches, the warning colour and the "Wrong plate" pill when it does not, grey when the plate of the printer is not set. The job page says the same in its Start card.
+- On a mismatch, "Reslice for <plate>" opens New print, slices the old quality for the plate of the printer by itself, queues the result in the old job's place and then cancels the old job. A failed step leaves the old job as it is.
+
 ## 3.55.0 (unreleased)
 
 - App backup: leaves out the slicer jobs (`/data/jobs`, the last 10 slices) and the fetched printer cloud files (`/data/cloud`, up to 500 MB). The app makes both again on demand. A restored backup has no slicer jobs, and the History fetches a cloud file again when it needs it.
