@@ -130,3 +130,40 @@ def test_restart_kills_a_daemon_that_ignores_sigterm(monkeypatch):
         if proc.poll() is None:
             proc.kill()
         proc.wait()
+
+
+def fake_acc(monkeypatch, worker_code, mint=(200, b'{"url": "cam:///x?authkey=SECRETURL"}')):
+    """camera.srv with a daemon whose mint answers `mint` and a camera worker that runs `worker_code`."""
+    logs = []
+    monkeypatch.setattr(camera, "srv", SimpleNamespace(
+        log=logs.append, call=lambda *a, **k: mint + ("application/json",), Upstream=OSError,
+        DAEMON_CMD=[sys.executable, "-c", worker_code]))
+    return SimpleNamespace(id="acc", home="/tmp", url=lambda path: path), logs
+
+
+def test_snapshot_worker_error_header_gives_its_status_and_body(monkeypatch):
+    code = "import sys;sys.stdin.readline();print('{\"status\": 502, \"content_type\": \"application/json\"}');print('{\"stage\": \"dlopen\"}')"
+    acc, _ = fake_acc(monkeypatch, code)
+    assert camera.worker_snapshot(acc, "S1", "") == (502, b'{"stage": "dlopen"}\n', "application/json")
+
+
+def test_snapshot_worker_that_dies_gives_502_and_its_stderr_is_logged_without_the_url(monkeypatch):
+    code = "import sys;u=sys.stdin.readline();sys.stderr.write('boom\\n');sys.exit(3)"
+    acc, logs = fake_acc(monkeypatch, code)
+    status, body, _ = camera.worker_snapshot(acc, "S1", "")
+    assert status == 502 and b"camera worker failed" in body
+    time.sleep(0.3)
+    assert logs == ["[acc] camera: boom"] and not any("SECRETURL" in line for line in logs)
+
+
+def test_snapshot_without_a_minted_url_passes_the_mint_error_on(monkeypatch):
+    acc, _ = fake_acc(monkeypatch, "raise SystemExit", mint=(502, b'{"error": "waiting for camera URL callback"}'))
+    assert camera.worker_snapshot(acc, "S1", "")[:2] == (502, b'{"error": "waiting for camera URL callback"}')
+
+
+def test_mint_asks_for_the_full_url_and_keeps_the_protocols(monkeypatch):
+    paths = []
+    acc, _ = fake_acc(monkeypatch, "pass")
+    monkeypatch.setattr(camera.srv, "call", lambda method, url, **k: paths.append(url) or (200, b'{"url": "u"}', "application/json"))
+    assert camera.mint_url(acc, "S1", "?protocols=tutk") == ("u", None)
+    assert paths == ["/camera/S1/url?full=1&protocols=tutk"]

@@ -4,12 +4,16 @@ Test controls by environment (they survive a restart of the mock):
   MOCK_STARTS=<file>  one line is appended at every start
   MOCK_IGNORE_PUSHALL=<file>  while the file exists a pushall changes nothing, like a plugin that stopped delivering MQTT
 The status is idle: sequence_id and t_utc change only when a pushall command arrives.
-  MOCK_SNAPSHOT=<file>  while the file exists /camera/<serial>/snapshot answers a JPEG instead of the callback timeout
+  MOCK_SNAPSHOT=<file>  when set: minting a camera URL (/camera/<serial>/url?full=1) answers the callback timeout while the file does
+    not exist, and the camera worker's snapshot answers a JPEG
   MOCK_STATUS_LOG=<file>  one line is appended at every /status call
   MOCK_STATUS_SLOW=<file>  while the file exists /status waits the seconds written in it before it answers
   MOCK_SLOW=<seconds>  a /print for slow.gcode.3mf takes this long
-  MOCK_LIVE_MINT_FAIL=<file>  while the file exists, the next /camera/<serial>/live answers the callback timeout and deletes it
-  MOCK_LIVE_DROP=<file>  when the file exists, the running /live stream of the serial in it ends, as when the cloud tunnel drops"""
+  MOCK_LIVE_MINT_FAIL=<file>  while the file exists, the next camera URL mint answers the callback timeout and deletes it
+  MOCK_LIVE_DROP=<file>  when the file exists, the running live stream of the serial in it ends, as when the cloud tunnel drops
+`mock_daemon.py camera <live|snapshot>` is the camera worker: it reads the URL from stdin and writes the header line and the body
+to stdout. Both processes record events in $HOME/mock_live_log (GET /live-log). The daemon's own /live and /snapshot routes
+answer 404 and record "daemon-live" and "daemon-snapshot": nothing should ask for them any more."""
 import base64
 import json
 import os
@@ -18,6 +22,7 @@ import sys
 import tempfile
 import time
 import tomllib
+from urllib.parse import parse_qs, urlsplit
 from email.parser import BytesParser
 from email.policy import default
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -56,54 +61,99 @@ def sample_jpegs():
     return [out[a:b] for a, b in zip(starts, starts[1:] + [len(out)])]
 
 
+def events_path():
+    return os.path.join(os.environ.get("HOME", tempfile.gettempdir()), "mock_live_log")
+
+
+def record(kind, serial, pid=0):
+    with open(events_path(), "a") as f:
+        f.write(json.dumps([kind, serial, pid]) + "\n")
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def events():
+    """[kind, serial] per event. A worker that was killed cannot log its end, so its "disconnect" is added once its pid is gone."""
+    try:
+        with open(events_path()) as f:
+            rows = [json.loads(line) for line in f]
+    except OSError:
+        return []
+    ended = {pid for kind, _, pid in rows if kind == "disconnect"}
+    for kind, serial, pid in rows:
+        if kind == "connect" and pid not in ended and not alive(pid):
+            record("disconnect", serial, pid)
+            ended.add(pid)
+    with open(events_path()) as f:
+        return [row[:2] for row in map(json.loads, f)]
+
+
+def worker(mode):
+    """The camera worker: stream like the real one, at real time, until stdout closes."""
+    url = urlsplit(sys.stdin.readline().strip())
+    serial = parse_qs(url.query)["serial"][0]
+    out = sys.stdout.buffer
+
+    def header(ctype, info):
+        out.write(json.dumps({"status": 200, "content_type": ctype, "info": info}).encode() + b"\n")
+
+    pid = os.getpid()
+    if mode == "snapshot":
+        record("snapshot", serial, pid)
+        header("image/jpeg", {"sub_type": 1, "format_type": 1, "width": 320, "height": 240})
+        out.write(sample_jpegs()[0])
+        return
+    h264 = serial == H264_SERIAL
+    if h264:
+        data = sample_h264()
+        step, pause = len(data) // 40, 0.05  # about 2 s of video in 40 chunks
+        frames = [data[i:i + step] for i in range(0, len(data), step)]
+        ctype, rate = "video/h264", 15
+    else:
+        frames = sample_jpegs()
+        step, pause, ctype, rate = 0, 0.2, "multipart/x-mixed-replace; boundary=frame", 5
+    header(ctype, {"sub_type": 1, "format_type": 1, "width": 320, "height": 240, "frame_rate": rate})
+    out.flush()
+    record("connect", serial, pid)
+    try:
+        i = 0
+        while True:
+            piece = frames[i % len(frames)]
+            if not h264:
+                piece = b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(piece) + piece + b"\r\n"
+            out.write(piece)
+            out.flush()
+            i += 1
+            time.sleep(pause)
+            drop = os.environ.get("MOCK_LIVE_DROP", "/nonexistent")
+            if os.path.exists(drop) and open(drop).read() == serial:
+                os.remove(drop)
+                record("drop", serial, pid)
+                break
+    except OSError:
+        pass
+    record("disconnect", serial, pid)
+
+
 class Handler(BaseHTTPRequestHandler):
-    def live(self, serial):
-        """Stream like the bridge: chunked, at real time, until the client leaves."""
-        s = self.server
-        if serial in s.live_active:  # the bridge allows one tunnel per printer
-            return self.reply(409, {"stage": "busy", "code": -1, "error": "a live stream is running"})
+    def mint(self, serial):
+        """The camera URL, or the callback timeout the plugin gives now and then."""
         fail = os.environ.get("MOCK_LIVE_MINT_FAIL", "/nonexistent")
+        snap = os.environ.get("MOCK_SNAPSHOT")
         if os.path.exists(fail):
             os.remove(fail)
-            s.live_log.append(["mint-timeout", serial])
-            return self.reply(502, {"error": "timeout after 20s waiting for camera URL callback", "stage": "mint"})
-        h264 = serial == H264_SERIAL
-        if h264:
-            data = sample_h264()
-            step, pause = len(data) // 40, 0.05  # about 2 s of video in 40 chunks
-            frames = [data[i:i + step] for i in range(0, len(data), step)]
-            ctype, rate = "video/h264", 15
+            record("mint-timeout", serial)
+        elif snap and not os.path.exists(snap):
+            record("snapshot-timeout", serial)  # seen live: the plugin never calls back, and the daemon stops serving status until restarted
         else:
-            frames = sample_jpegs()
-            step, pause, ctype, rate = 0, 0.2, "multipart/x-mixed-replace; boundary=frame", 5
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Transfer-Encoding", "chunked")
-        self.send_header("x-stream-info", json.dumps({"sub_type": 1, "format_type": 1, "width": 320, "height": 240,
-                                                        "frame_rate": rate}))
-        self.end_headers()
-        s.live_log.append(["connect", serial])
-        s.live_active.add(serial)
-        try:
-            i = 0
-            while True:
-                piece = frames[i % len(frames)]
-                if not h264:
-                    piece = b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(piece) + piece + b"\r\n"
-                self.wfile.write(b"%x\r\n" % len(piece) + piece + b"\r\n")
-                self.wfile.flush()
-                i += 1
-                time.sleep(pause)
-                drop = os.environ.get("MOCK_LIVE_DROP", "/nonexistent")
-                if os.path.exists(drop) and open(drop).read() == serial:
-                    os.remove(drop)
-                    self.wfile.write(b"0\r\n\r\n")
-                    self.wfile.flush()
-                    s.live_log.append(["drop", serial])
-                    raise OSError
-        except OSError:
-            s.live_active.discard(serial)
-            s.live_log.append(["disconnect", serial])
+            return self.reply(200, {"ok": True, "path": self.path, "url": "cam:///mock?serial=%s&authkey=MOCKSECRET" % serial})
+        self.reply(502, {"ok": False, "error": "timeout after 20s waiting for camera URL callback"})
 
     def reply(self, status, obj):
         data = json.dumps(obj).encode()
@@ -141,24 +191,13 @@ class Handler(BaseHTTPRequestHandler):
                                             "t_utc": s.stamp}, **np, **extra),
                              "served_by": s.creds})
         elif self.path == "/live-log":  # mock only: stream connects and disconnects
-            self.reply(200, s.live_log)
-        elif self.path.startswith("/camera/") and "/live" in self.path and self.path.split("/")[2] in s.serials:
-            self.live(self.path.split("/")[2])
-        elif self.path.startswith("/camera/") and "/snapshot" in self.path and self.path.split("/")[2] in s.live_active:
-            s.live_log.append(["snapshot", self.path.split("/")[2]])  # a snapshot that reached the bridge during live
-            self.reply(409, {"stage": "busy", "code": -1, "error": "a live stream is running"})
-        elif self.path.startswith("/camera/") and "/snapshot" in self.path and os.path.exists(os.environ.get("MOCK_SNAPSHOT", "/nonexistent")):
-            s.live_log.append(["snapshot", self.path.split("/")[2]])
-            data = sample_jpegs()[0]
-            self.send_response(200)
-            self.send_header("Content-Type", "image/jpeg")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-        elif self.path.startswith("/camera/") and "/snapshot" in self.path:
-            s.live_log.append(["snapshot-timeout", self.path.split("/")[2]])
-            # Seen live: the plugin never calls back, and the daemon stops serving status until restarted.
-            self.reply(502, {"error": "timeout after 20s waiting for camera URL callback", "stage": "mint"})
+            self.reply(200, events())
+        elif self.path.startswith("/camera/") and self.path.split("/")[3:4] and self.path.split("/")[3].split("?")[0] in ("live", "snapshot"):
+            parts = self.path.split("/")
+            record("daemon-" + parts[3].split("?")[0], parts[2])
+            self.reply(404, {"error": "no longer served"})
+        elif self.path.startswith("/camera/") and "/url?" in self.path and "full=1" in self.path:
+            self.mint(self.path.split("/")[2])
         elif self.path.startswith("/camera/") and "/url" in self.path:
             self.reply(200, {"ok": True, "path": self.path})
         elif self.path.startswith("/ams/") and self.path[5:] in s.serials:
@@ -199,13 +238,14 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and sys.argv[1] == "camera":
+    worker(sys.argv[2])
+elif __name__ == "__main__":
     creds, port = sys.argv[1], int(sys.argv[2])
     with open(creds, "rb") as f:
         serials = [p["serial"] for p in tomllib.load(f).get("printers", {}).values()]
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.creds, server.serials, server.prints, server.commands, server.live_log = creds, serials, [], [], []
-    server.live_active = set()
+    server.creds, server.serials, server.prints, server.commands = creds, serials, [], []
     server.stamp = 1000
     if os.environ.get("MOCK_STARTS"):
         with open(os.environ["MOCK_STARTS"], "a") as f:

@@ -164,7 +164,7 @@ class FlowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.cloud = mock_cloud.start()
-        cls.s = Server(cls.cloud)
+        cls.s = Server(cls.cloud, extra_env={"MOCK_SNAPSHOT": os.path.join(tempfile.mkdtemp(), "none")})  # a snapshot mint times out
 
     @classmethod
     def tearDownClass(cls):
@@ -222,6 +222,10 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(u["path"], "/camera/SERIAL001/url?protocols=agora")
         _, u = self.s.json("GET", "/api/camera/SERIAL001/url?protocols=x%22y")
         self.assertEqual(u["path"], "/camera/SERIAL001/url")  # bad value dropped
+        for q in ("full=1", "protocols=agora&full=1"):  # only the bridge's own worker may ask the daemon for the credentialed URL
+            _, u = self.s.json("GET", "/api/camera/SERIAL001/url?" + q)
+            self.assertNotIn("full", u["path"])
+            self.assertNotIn("url", u)
         pid = lambda: self.s.json("GET", "/api/health")[1]["accounts"][0]["daemon"]["health"]["pid"]
         before = pid()
         st, body = self.s.json("GET", "/api/camera/SERIAL001/snapshot")
@@ -918,6 +922,14 @@ class LiveTest(unittest.TestCase):
             self.assertEqual(self.events(serial), ["connect"])
             self.setUp()  # wait for the idle close before the next serial
 
+    def test_live_runs_in_a_worker_and_never_asks_the_daemon_for_the_stream(self):
+        self.grab("SERIAL001", 1)
+        self.grab("SERIAL002", 1)
+        everything = self.events()
+        self.assertIn("connect", everything)  # the worker streamed
+        self.assertFalse([e for e in everything if e.startswith("daemon-")], everything)
+        self.assertNotIn("MOCKSECRET", self.s.logtext())  # the URL goes to the worker's stdin only
+
 
 def count(path):
     try:
@@ -1095,7 +1107,9 @@ class CameraRestartTest(unittest.TestCase):
             t.join()
         self.assertEqual(results, [200] * 3)
         calls = [e for e, who in self.s.daemon(self.s.base, "/live-log") if e == "snapshot"]
-        self.assertEqual(len(calls), 1)  # one daemon call for five requests
+        self.assertEqual(len(calls), 1)  # one worker run for five requests
+        self.assertFalse([e for e, who in self.s.daemon(self.s.base, "/live-log") if e.startswith("daemon-")])  # not the daemon's route
+        self.assertNotIn("MOCKSECRET", self.s.logtext())
 
     def test_e_fresh_snapshot_skips_the_cache(self):
         """After a light switch the page asks with fresh=1: the cached picture predates the switch."""

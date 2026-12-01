@@ -758,8 +758,8 @@ diff -ruN -x tests -x target a/src/callbacks.rs b/src/callbacks.rs
          dev_id: dev,
 diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 --- a/src/camera.rs	1970-01-01 00:00:00.000000000 +0000
-+++ b/src/camera.rs	2026-11-30 18:02:42.806405786 +0000
-@@ -0,0 +1,1389 @@
++++ b/src/camera.rs	2026-12-01 06:47:35.558532383 +0000
+@@ -0,0 +1,1512 @@
 +//! Camera support: mint a Bambu camera URL and grab one still frame.
 +//!
 +//! Routes (registered in `server::router`):
@@ -775,6 +775,7 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +
 +use std::collections::{HashMap, VecDeque};
 +use std::ffi::{CStr, CString};
++use std::io::{self, Write};
 +use std::os::raw::{c_char, c_int, c_void};
 +use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 +use std::sync::{Arc, Mutex, RwLock};
@@ -1124,6 +1125,17 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +// Route: GET /camera/:serial/url
 +// ---------------------------------------------------------------------------
 +
++fn full_url(state: &SharedState, serial: &str, m: &MintOk) -> String {
++    append_studio_params(
++        &m.url,
++        serial,
++        &state.plugin_version,
++        &m.dev_ver,
++        &BambuAgent::stable_device_id(),
++        BAMBU_STUDIO_VERSION,
++    )
++}
++
 +pub async fn camera_url(
 +    State(state): State<SharedState>,
 +    Path(serial): Path<String>,
@@ -1133,7 +1145,7 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +    match mint(&state, &serial, ov).await {
 +        Ok(m) => {
 +            let prefix = url_prefix(&m.url);
-+            Json(json!({
++            let mut body = json!({
 +                "ok": true,
 +                "url_prefix": prefix,
 +                "transport": transport_of(&prefix),
@@ -1141,8 +1153,12 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +                "dev_ver": m.dev_ver,
 +                "ipcam": m.ipcam,
 +                "error": Value::Null,
-+            }))
-+            .into_response()
++            });
++            // The bridge hands the credentialed URL to the camera worker process.
++            if q.get("full").map(String::as_str) == Some("1") {
++                body["url"] = json!(full_url(&state, &serial, &m));
++            }
++            Json(body).into_response()
 +        }
 +        Err(e) => (
 +            StatusCode::BAD_GATEWAY,
@@ -1406,24 +1422,21 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +    }
 +}
 +
-+fn snap_error(stage: &str, code: i32, error: String, log: Vec<String>) -> Response {
-+    (
-+        StatusCode::BAD_GATEWAY,
-+        Json(json!({
-+            "error": error,
-+            "stage": stage,
-+            "code": code,
-+            "log": log,
-+        })),
-+    )
-+        .into_response()
++fn snap_error_body(stage: &str, code: i32, error: String, log: Vec<String>) -> Value {
++    json!({
++        "error": error,
++        "stage": stage,
++        "code": code,
++        "log": log,
++    })
 +}
 +
-+/// Turn a finished play loop into an HTTP response.
-+pub fn outcome_response(o: SnapOutcome) -> Response {
-+    if !o.ok {
-+        return snap_error(stage_name(o.stage), o.code, o.err, o.log);
-+    }
++fn snap_error(stage: &str, code: i32, error: String, log: Vec<String>) -> Response {
++    (StatusCode::BAD_GATEWAY, Json(snap_error_body(stage, code, error, log))).into_response()
++}
++
++/// Content type, stream info and body of a successful snapshot.
++fn snapshot_parts(o: &SnapOutcome) -> (&'static str, Value, Vec<u8>) {
 +    let info = json!({
 +        "width": o.width,
 +        "height": o.height,
@@ -1432,11 +1445,19 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +        "frame_rate": o.frame_rate,
 +        "flags": o.flags,
 +    });
-+    let (ctype, body) = if o.sub_type == 1 {
-+        ("image/jpeg", o.data.clone())
++    if o.sub_type == 1 {
++        ("image/jpeg", info, o.data.clone())
 +    } else {
-+        ("video/h264", to_annexb(&o))
-+    };
++        ("video/h264", info, to_annexb(o))
++    }
++}
++
++/// Turn a finished play loop into an HTTP response.
++pub fn outcome_response(o: SnapOutcome) -> Response {
++    if !o.ok {
++        return snap_error(stage_name(o.stage), o.code, o.err, o.log);
++    }
++    let (ctype, info, body) = snapshot_parts(&o);
 +    let mut resp = (StatusCode::OK, body).into_response();
 +    let h = resp.headers_mut();
 +    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ctype));
@@ -1466,14 +1487,7 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +        Err(e) => return snap_error("mint", -1, e.error, vec![]),
 +    };
 +
-+    let full = append_studio_params(
-+        &m.url,
-+        &serial,
-+        &state.plugin_version,
-+        &m.dev_ver,
-+        &BambuAgent::stable_device_id(),
-+        BAMBU_STUDIO_VERSION,
-+    );
++    let full = full_url(&state, &serial, &m);
 +
 +    let slot = state.camera.slot(&serial);
 +    let _guard = slot.lock.lock().await;
@@ -1658,7 +1672,7 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +    lib_path: String,
 +    url: String,
 +    timeout: Duration,
-+    flag: LiveFlag,
++    flag: Option<LiveFlag>,
 +) -> Result<(Value, Arc<LiveShared>, Arc<AtomicI32>), SnapOutcome> {
 +    let log: Arc<LogBuf> = Arc::new(Mutex::new(VecDeque::new()));
 +    let stage = Arc::new(AtomicI32::new(0));
@@ -1750,14 +1764,7 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +        Ok(m) => m,
 +        Err(e) => return snap_error("mint", -1, e.error, vec![]),
 +    };
-+    let full = append_studio_params(
-+        &m.url,
-+        &serial,
-+        &state.plugin_version,
-+        &m.dev_ver,
-+        &BambuAgent::stable_device_id(),
-+        BAMBU_STUDIO_VERSION,
-+    );
++    let full = full_url(&state, &serial, &m);
 +
 +    // Wait for an in-flight snapshot, then claim the serial under the lock.
 +    let slot = state.camera.slot(&serial);
@@ -1771,7 +1778,7 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +
 +    let lib = state.camera.bambu_source_path();
 +    tracing::info!(serial = %serial, lib = %lib, "live: starting play loop");
-+    let (info, shared, stop) = match start_live(lib, full, SNAPSHOT_TIMEOUT, flag).await {
++    let (info, shared, stop) = match start_live(lib, full, SNAPSHOT_TIMEOUT, Some(flag)).await {
 +        Ok(x) => x,
 +        Err(o) => {
 +            tracing::info!(stage = stage_name(o.stage), code = o.code, "live: failed before first frame");
@@ -1805,6 +1812,78 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +        h.insert("x-stream-info", v);
 +    }
 +    resp
++}
++
++
++// ---------------------------------------------------------------------------
++// Worker process (`camera-stream`)
++// ---------------------------------------------------------------------------
++
++#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
++pub enum StreamMode {
++    Live,
++    Snapshot,
++}
++
++fn write_header(out: &mut impl Write, status: u16, ctype: &str, info: Option<Value>) -> io::Result<()> {
++    let mut h = json!({"status": status, "content_type": ctype});
++    if let Some(i) = info {
++        h["info"] = i;
++    }
++    writeln!(out, "{h}")?;
++    out.flush()
++}
++
++pub fn stream_error(out: &mut impl Write, error: &str) -> io::Result<()> {
++    write_header(out, 502, "application/json", None)?;
++    out.write_all(snap_error_body("none", -1, error.into(), vec![]).to_string().as_bytes())?;
++    out.flush()
++}
++
++/// Play `url` with libBambuSource and write to `out`: one JSON header line
++/// ({"status","content_type","info"}), then the raw body. Runs in its own
++/// process so the library never shares one with the networking plugin.
++/// Err means `out` is closed.
++pub async fn stream_worker(mode: StreamMode, lib: String, url: String, out: &mut impl Write) -> io::Result<()> {
++    let fail = |o: SnapOutcome| -> (u16, Value) { (502, snap_error_body(stage_name(o.stage), o.code, o.err, o.log)) };
++    let (status, body) = match mode {
++        StreamMode::Snapshot => {
++            let o = run_snapshot(lib, url, SNAPSHOT_TIMEOUT).await;
++            if !o.ok {
++                fail(o)
++            } else {
++                let (ctype, info, data) = snapshot_parts(&o);
++                write_header(out, 200, ctype, Some(info))?;
++                out.write_all(&data)?;
++                return out.flush();
++            }
++        }
++        StreamMode::Live => match start_live(lib, url, SNAPSHOT_TIMEOUT, None).await {
++            Ok((info, shared, stop)) => {
++                let _stop = StopOnDrop(stop);
++                let ctype = if info["sub_type"] == 1 { "multipart/x-mixed-replace; boundary=frame" } else { "video/h264" };
++                write_header(out, 200, ctype, Some(info))?;
++                loop {
++                    let f = shared.queue.lock().unwrap().pop_front();
++                    if let Some(f) = f {
++                        out.write_all(&f)?;
++                        out.flush()?;
++                    } else if shared.done.load(Ordering::Acquire) {
++                        // The thread pushes before setting `done`, so empty here means finished.
++                        if shared.queue.lock().unwrap().is_empty() {
++                            return Ok(());
++                        }
++                    } else {
++                        shared.notify.notified().await;
++                    }
++                }
++            }
++            Err(o) => fail(o),
++        },
++    };
++    write_header(out, status, "application/json", None)?;
++    out.write_all(body.to_string().as_bytes())?;
++    out.flush()
 +}
 +
 +// ---------------------------------------------------------------------------
@@ -2016,6 +2095,50 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +        let j: Value = resp.json();
 +        assert_eq!(j["ok"], false);
 +        assert!(j["error"].as_str().unwrap().len() > 0);
++    }
++
++    // ---- Camera worker process --------------------------------------------
++
++    #[test]
++    fn worker_process_reports_dlopen_failure_on_stdout_without_leaking_url() {
++        use std::io::Write as _;
++        use std::process::Stdio;
++        let st = Command::new(env!("CARGO")).args(["build", "--locked", "--bin", "boocloud-bridge"]).status().unwrap();
++        assert!(st.success());
++        let exe = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("boocloud-bridge");
++        let mut child = Command::new(exe)
++            .args(["--lib-path", "/nonexistent/dir/libbambu_networking.so", "camera-stream", "--mode", "snapshot"])
++            .stdin(Stdio::piped())
++            .stdout(Stdio::piped())
++            .stderr(Stdio::piped())
++            .spawn()
++            .unwrap();
++        writeln!(child.stdin.take().unwrap(), "{SECRET_URL}").unwrap();
++        let out = child.wait_with_output().unwrap();
++        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
++        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
++        let (head, body) = stdout.split_once('\n').expect("header line");
++        let h: Value = serde_json::from_str(head).unwrap();
++        assert_eq!(h["status"], 502);
++        assert_eq!(h["content_type"], "application/json");
++        let b: Value = serde_json::from_str(body).unwrap();
++        assert_eq!(b["stage"], "dlopen");
++        for forbidden in ["AUTHSECRET", "PWSECRET", "UIDSECRET", "authkey", "passwd"] {
++            assert!(!stdout.contains(forbidden) && !stderr.contains(forbidden), "leaked {forbidden}");
++        }
++    }
++
++    #[tokio::test]
++    async fn url_route_returns_credentialed_url_only_with_full_param() {
++        let state = crate::server::mock_state(HashMap::new());
++        *state.camera.test_url.lock().unwrap() = Some(SECRET_URL.to_string());
++        let server = axum_test::TestServer::new(crate::server::router(state)).unwrap();
++        let plain: Value = server.get("/camera/SER123/url").await.json();
++        assert!(plain.get("url").is_none());
++        let full: Value = server.get("/camera/SER123/url?full=1").await.json();
++        let u = full["url"].as_str().unwrap();
++        assert!(u.starts_with(SECRET_URL) && u.contains("&device=SER123&net_ver="), "{u}");
++        assert_eq!(full["url_prefix"], "bambu:///tutk");
 +    }
 +
 +    // ---- Live stream -----------------------------------------------------
@@ -2391,7 +2514,7 @@ diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
          assert!(result.is_err());
 diff -ruN -x tests -x target a/src/main.rs b/src/main.rs
 --- a/src/main.rs	2026-11-30 18:06:59.477401432 +0000
-+++ b/src/main.rs	2026-11-30 18:06:59.484024781 +0000
++++ b/src/main.rs	2026-12-01 06:48:07.647950466 +0000
 @@ -4,6 +4,7 @@
  //! Phase 2: `daemon` subcommand — axum HTTP API on localhost
  
@@ -2400,7 +2523,60 @@ diff -ruN -x tests -x target a/src/main.rs b/src/main.rs
  mod callbacks;
  mod fetch;
  mod ffi;
-@@ -466,6 +467,12 @@
+@@ -115,6 +116,12 @@
+         /// Bambu device ID
+         device_id: String,
+     },
++    /// Play one camera stream with libBambuSource (no login). Reads the URL
++    /// from stdin; writes a JSON header line, then the body, to stdout.
++    CameraStream {
++        #[arg(long)]
++        mode: camera::StreamMode,
++    },
+     /// Start HTTP API daemon on localhost
+     Daemon {
+         /// Port to listen on
+@@ -152,6 +159,27 @@
+     }
+ }
+ 
++/// Camera worker: the protocol goes to the original stdout, which library
++/// prints cannot reach (fd 1 points at /dev/null). Tracing logs use stderr.
++async fn cmd_camera_stream(mode: camera::StreamMode, lib_path: &str) -> ! {
++    use std::os::fd::FromRawFd;
++    let mut url = String::new();
++    let _ = io::stdin().read_line(&mut url);
++    suppress_stdout();
++    let mut out = unsafe { std::fs::File::from_raw_fd(SAVED_STDOUT.load(Ordering::SeqCst)) };
++    let url = url.trim().to_string();
++    let lib = camera::bambu_source_path_for(lib_path);
++    let r = if url.is_empty() {
++        camera::stream_error(&mut out, "no camera URL on stdin")
++    } else {
++        camera::stream_worker(mode, lib, url, &mut out).await
++    };
++    if let Err(e) = r {
++        tracing::info!("camera-stream: output closed: {e}");
++    }
++    fast_exit(0);
++}
++
+ /// Fast exit that skips atexit handlers, avoiding .so MQTT thread cleanup hangs.
+ fn fast_exit(code: i32) -> ! {
+     use std::io::Write;
+@@ -354,6 +382,11 @@
+         .with_writer(io::stderr)
+         .init();
+ 
++    // The worker only needs libBambuSource, next to the networking lib.
++    if let Command::CameraStream { mode } = &cli.command {
++        cmd_camera_stream(*mode, &cli.lib_path).await;
++    }
++
+     // Resolve library path (auto-download if needed).
+     let lib_path =
+         match fetch::ensure_library(&cli.lib_path, cli.no_fetch, &cli.plugin_version).await {
+@@ -466,6 +499,12 @@
                  vibration_cali: true,
                  timelapse: false,
                  use_ams: true,
@@ -2413,7 +2589,15 @@ diff -ruN -x tests -x target a/src/main.rs b/src/main.rs
              };
  
              let result = match agent.start_print(&request) {
-@@ -519,6 +526,7 @@
+@@ -482,6 +521,7 @@
+             println!("{}", serde_json::to_string(&result).unwrap());
+             fast_exit(if result.return_code == 0 || result.return_code == -1 { 0 } else { 1 });
+         }
++        Command::CameraStream { .. } => unreachable!("handled before the library lookup"),
+         Command::Cancel { device_id } => {
+             // Disabled: libbambu_networking refuses to sign {"print":...} MQTT
+             // commands when the host binary is not an officially signed
+@@ -519,6 +559,7 @@
                  printers.clone(),
                  cli.plugin_version.clone(),
              );

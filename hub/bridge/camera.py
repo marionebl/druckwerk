@@ -2,12 +2,10 @@
 
 Moved out of server.py so that Live can be unit tested without the bridge process. server.py sets `srv` to itself
 at import: the camera needs its log, call, owner and accounts."""
-import http.client
 import json
 import os
 import queue
 import re
-import socket
 import subprocess
 import tempfile
 import threading
@@ -24,6 +22,7 @@ LIVE_STALL = float(env("DW_LIVE_STALL", "2"))
 LIVE_KEEP = env("DW_LIVE_KEEP", "1") == "1"
 KEEP_TICK = float(env("DW_KEEP_TICK", "5"))
 KEEP_BACKOFF = (float(env("DW_KEEP_BACKOFF_MIN", "5")), float(env("DW_KEEP_BACKOFF_MAX", "120")))  # a gap this long between upstream reads counts as a stall
+WORKER_STALL = float(env("DW_WORKER_STALL", "90"))  # seconds without data after which a camera worker is stopped
 SNAPSHOT_CACHE = float(env("DW_SNAPSHOT_CACHE", "30"))  # seconds a good snapshot is served again
 
 # Set by server.py (log, call, Upstream, owner, accounts). The default lets a test use Live alone.
@@ -46,13 +45,97 @@ class Snap:
 snaps = {}  # serial -> Snap
 
 
-def fetch_camera(acc, serial, kind, qs):
-    """(status, body, content type) of the daemon's camera route; a keyframe is turned into a JPEG."""
+JSON = "application/json"
+
+
+def mint_url(acc, serial, qs):
+    """(full camera URL, None), or (None, (status, body, content type)) when the daemon gave none.
+    The URL carries credentials: it goes to the worker's stdin only, never to a log."""
+    path = "/camera/%s/url?full=1%s" % (serial, "&" + qs[1:] if qs else "")
     try:
-        # Minting plus the first keyframe under qemu can take the bridge's full 45 s + 15 s budget.
-        status, raw, ctype = srv.call("GET", acc.url("/camera/%s/%s%s" % (serial, kind, qs)), timeout=90)
+        status, raw, ctype = srv.call("GET", acc.url(path), timeout=60)
     except srv.Upstream:
-        return 503, json.dumps({"error": "daemon not reachable"}).encode(), "application/json"
+        return None, (503, json.dumps({"error": "daemon not reachable"}).encode(), JSON)
+    try:
+        url = json.loads(raw).get("url") if status == 200 else None
+    except (ValueError, AttributeError):
+        url = None
+    if isinstance(url, str) and url:
+        return url, None
+    if status == 200:
+        return None, (502, json.dumps({"error": "the daemon sent no camera URL"}).encode(), JSON)
+    return None, (status, raw, ctype)
+
+
+def start_worker(acc, mode, url, tag):
+    """Start the camera worker (the daemon binary's camera-stream: it never loads the networking plugin, so a hang in
+    the video library cannot stall the daemon) and hand it the URL on stdin. Its stderr goes to the log with tag."""
+    proc = subprocess.Popen(srv.DAEMON_CMD + ["camera", mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, env=dict(clean_env(), HOME=acc.home))
+
+    def pump():
+        for line in proc.stderr:
+            log(tag + line.decode(errors="replace").rstrip())
+
+    threading.Thread(target=pump, daemon=True).start()
+    try:
+        proc.stdin.write(url.encode() + b"\n")
+        proc.stdin.close()
+    except OSError:
+        pass  # the worker is already gone: read_header finds out
+    return proc
+
+
+def read_header(proc):
+    """The worker's first line {"status", "content_type", "info"}; None if it ended without one."""
+    try:
+        head = json.loads(proc.stdout.readline())
+    except ValueError:
+        return None
+    return head if isinstance(head, dict) else None
+
+
+def reap(proc, what):
+    """Kill a child and wait for it: a killed child stays defunct until waited for."""
+    if proc.poll() is None:
+        proc.kill()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        log("%s did not exit after kill" % what)
+
+
+def worker_snapshot(acc, serial, qs):
+    """(status, body, content type) of one still from a camera worker."""
+    url, err = mint_url(acc, serial, qs)
+    if err:
+        return err
+    tag = "[%s] camera: " % acc.id
+    proc = start_worker(acc, "snapshot", url, tag)
+    timer = threading.Timer(90, proc.kill)  # a worker stuck in the library
+    timer.start()
+    try:
+        head = read_header(proc)
+        body = proc.stdout.read()
+    finally:
+        timer.cancel()
+        reap(proc, tag + "worker")
+        proc.stdout.close()
+    if head is None:
+        return 502, json.dumps({"error": "camera worker failed", "stage": "worker"}).encode(), JSON
+    return head.get("status", 502), body, head.get("content_type", JSON)
+
+
+def fetch_camera(acc, serial, kind, qs):
+    """(status, body, content type) of the camera URL info (kind "url", from the daemon) or of a still (from a worker); a keyframe is turned into a JPEG."""
+    if kind == "snapshot":
+        # Minting plus the first keyframe under qemu can take the worker's full 45 s + 15 s budget.
+        status, raw, ctype = worker_snapshot(acc, serial, qs)
+    else:
+        try:
+            status, raw, ctype = srv.call("GET", acc.url("/camera/%s/%s%s" % (serial, kind, qs)), timeout=90)
+        except srv.Upstream:
+            return 503, json.dumps({"error": "daemon not reachable"}).encode(), JSON
     if status == 502 and b"waiting for camera URL callback" in raw:
         acc.daemon.camera_timeout(serial)
     if status == 200 and ctype.startswith("video/h264"):
@@ -60,7 +143,7 @@ def fetch_camera(acc, serial, kind, qs):
                               input=raw, capture_output=True, timeout=60, env=clean_env())
         if jpeg.returncode or not jpeg.stdout:
             err = {"error": "could not decode keyframe", "stage": "decode", "detail": jpeg.stderr.decode(errors="replace")[-300:]}
-            return 502, json.dumps(err).encode(), "application/json"
+            return 502, json.dumps(err).encode(), JSON
         return 200, jpeg.stdout, "image/jpeg"
     return status, raw, ctype
 
@@ -138,7 +221,7 @@ def nal_types(raw, most=40):
 
 
 class Live:
-    """One upstream connection to the daemon for one printer, fanned out to any number of HTTP clients."""
+    """One upstream stream from a camera worker process for one printer, fanned out to any number of HTTP clients."""
 
     def __init__(self, acc, serial, qs, keep=False):
         self.acc, self.serial, self.qs, self.keep = acc, serial, qs, keep
@@ -154,7 +237,8 @@ class Live:
         self.still = (None, None)  # H.264 mode: (first chunk of a GOP, its keyframe as JPEG), one decode per keyframe
         self.idle_timer = None
         self.still_lock = threading.Lock()  # one decode at a time, so parallel stills share it
-        self.sock = self.proc = None
+        self.worker = self.proc = None  # the camera worker, and the ffmpeg that muxes its video
+        self.beat = time.time()  # last time the worker sent data
         self.t0, self.first, self.last_read = time.time(), None, None  # timing for the log line at close
         self.stalls, self.longest, self.bytes = 0, 0.0, 0
         self.marks = {}  # name -> seconds since t0, for the first-frame log line
@@ -174,36 +258,61 @@ class Live:
             self.close()
 
     def open_upstream(self):
-        """Stream from the daemon until it ends. "mint timeout" when no camera URL came."""
+        """Stream from a camera worker until it ends. "mint timeout" when no camera URL came."""
+        url, err = mint_url(self.acc, self.serial, self.qs)
+        if err:
+            self.error = err
+            if err[0] == 502 and b"waiting for camera URL callback" in err[1]:
+                self.acc.daemon.camera_timeout(self.serial)
+                return "mint timeout"
+            return None
+        self.beat = time.time()
         try:
-            conn = http.client.HTTPConnection(env("DW_DAEMON_HOST", "127.0.0.1"), self.acc.port, timeout=90)  # also ends a stream that stalls
-            conn.connect()
-            self.sock = conn.sock  # http.client drops its own handle once the response starts
-            conn.request("GET", "/camera/%s/live%s" % (self.serial, self.qs))
-            resp = conn.getresponse()
+            proc = self.worker = start_worker(self.acc, "live", url, "live %s: " % self.serial)
+        except OSError as e:
+            self.error = (503, json.dumps({"error": "cannot start the camera worker: " + type(e).__name__}).encode(), JSON)
+            return None
+        if self.closed:
+            proc.kill()
+        threading.Thread(target=self.watch, args=(proc,), daemon=True).start()
+        try:
+            head = read_header(proc)
             self.mark("headers")
-            self.ctype = resp.getheader("Content-Type", "")
-            if resp.status != 200:
-                self.error = (resp.status, resp.read(), self.ctype)
-                if resp.status == 502 and b"waiting for camera URL callback" in self.error[1]:
-                    self.acc.daemon.camera_timeout(self.serial)
-                    return "mint timeout"
+            self.ctype = (head or {}).get("content_type", "")
+            if head is None:
+                self.error = (502, json.dumps({"error": "camera worker failed", "stage": "worker"}).encode(), JSON)
+            elif head.get("status") != 200:
+                self.error = (head.get("status", 502), proc.stdout.read(), self.ctype)
             elif self.ctype.startswith("video/h264"):
                 self.out_type = "video/mp2t"
-                self.run_h264(resp)
+                self.run_h264(proc.stdout, head.get("info") or {})
             elif self.ctype.startswith("multipart/x-mixed-replace"):
                 self.out_type = self.ctype
-                self.run_jpeg(resp)
+                self.run_jpeg(proc.stdout)
             else:
-                self.error = (502, b'{"error": "unexpected live stream type"}', "application/json")
-        except (OSError, http.client.HTTPException, ValueError) as e:
+                self.error = (502, b'{"error": "unexpected live stream type"}', JSON)
+        except (OSError, ValueError) as e:
             if not self.ready.is_set():
-                self.error = (503, json.dumps({"error": "daemon not reachable: " + type(e).__name__}).encode(), "application/json")
+                self.error = (503, json.dumps({"error": "camera worker failed: " + type(e).__name__}).encode(), JSON)
+        finally:
+            proc.stdout.close()
         return None
 
-    def run_h264(self, resp):
+    def watch(self, proc):
+        """Stop a worker whose tunnel stalls (it neither sends nor ends)."""
+        while True:
+            try:
+                proc.wait(timeout=5)
+                return
+            except subprocess.TimeoutExpired:
+                if time.time() - self.beat > WORKER_STALL:
+                    log("live %s: no data for %.0fs, stopping the worker" % (self.serial, WORKER_STALL))
+                    proc.kill()
+                    return
+
+    def run_h264(self, resp, info):
         try:
-            rate = float(json.loads(resp.getheader("x-stream-info", "{}")).get("frame_rate"))
+            rate = float(info.get("frame_rate"))
         except (TypeError, ValueError):
             rate = 0
         # The raw stream has no timestamps: stamp frames at the advertised rate (15 if unknown).
@@ -294,7 +403,7 @@ class Live:
 
     def got(self, n):
         self.mark("data")
-        now = time.time()
+        now = self.beat = time.time()
         if self.first is not None and now - self.last_read > LIVE_STALL:
             self.stalls += 1
             self.longest = max(self.longest, now - self.last_read)
@@ -391,19 +500,10 @@ class Live:
         else:
             log("live %s: ended after %.0fs, first frame after %.1fs, %.1f MB, %d stalls over %.0fs, longest gap %.1fs"
                 % (self.serial, time.time() - self.t0, self.first, self.bytes / 1e6, self.stalls, LIVE_STALL, self.longest))
-        if self.sock:
-            try:
-                self.sock.shutdown(socket.SHUT_RDWR)  # wakes the blocked read; the daemon then closes the cloud tunnel
-            except OSError:
-                pass
-            self.sock.close()
+        if self.worker:
+            reap(self.worker, "live %s: worker" % self.serial)  # the kill wakes the blocked read
         if self.proc:
-            if self.proc.poll() is None:
-                self.proc.kill()
-            try:
-                self.proc.wait(timeout=5)  # reap it: a killed child stays defunct until waited for
-            except subprocess.TimeoutExpired:
-                log("live %s: ffmpeg did not exit after kill" % self.serial)
+            reap(self.proc, "live %s: ffmpeg" % self.serial)
             try:
                 self.proc.stdin.close()
             except OSError:
