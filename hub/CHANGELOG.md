@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.55.2
+
+- Bridge: before it restarts a hung daemon, the bridge now logs what each daemon thread waits on (thread name, state, kernel wait and syscall, identical threads grouped) and the state of the daemon's TCP sockets (addresses, state, send and receive queue, retransmits, timer). This tells us if the stuck `send_message` call waits on a lock or on the network, and if the MQTT connection to the broker is dead. 3.55.1 (`refresh_connection` every second, like the vendor slicer) did not stop the `send_message` hangs. Live 2026-12-01 19:49 UTC, 3.5 min after start.
+
 ## 3.55.1
 
 - Bridge: the daemon now calls the plugin's `refresh_connection` once per second on its agent thread, as the vendor slicer does. Before, the daemon never called it. Live 3.53.0 with Home Assistant's Bambu integration paused still showed `send_message` hanging every 7 to 9 minutes, and the bridge restarted the daemon after about 130 s each time. The daemon logs the first return value at info and a non-zero return at warn, at most once per minute.

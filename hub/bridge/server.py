@@ -82,6 +82,88 @@ def log(message):
     print("druckwerk-bridge: " + message, file=sys.stderr, flush=True)
 
 
+SYSCALLS = {98: "futex", 73: "ppoll", 72: "pselect6", 22: "epoll_pwait", 63: "read", 64: "write", 207: "recvfrom",
+            206: "sendto", 212: "recvmsg", 211: "sendmsg", 101: "nanosleep", 115: "clock_nanosleep", 203: "connect",
+            202: "accept"}  # aarch64 numbers
+TCP_STATES = {"01": "ESTABLISHED", "02": "SYN_SENT", "03": "SYN_RECV", "04": "FIN_WAIT1", "05": "FIN_WAIT2",
+              "06": "TIME_WAIT", "07": "CLOSE", "08": "CLOSE_WAIT", "09": "LAST_ACK", "0A": "LISTEN", "0B": "CLOSING"}
+
+
+def _read(path):
+    with open(path) as f:
+        return f.read().strip()
+
+
+def _hex_addr(text):
+    """'0100007F:1F90' to '127.0.0.1:8080'. IPv6 stays hex."""
+    host, port = text.split(":")
+    if len(host) == 8:
+        host = ".".join(str(b) for b in reversed(bytes.fromhex(host)))
+    return "%s:%d" % (host, int(port, 16))
+
+
+def thread_dump(pid, proc="/proc"):
+    """Lines that say what each thread of the process waits on and the state of its TCP sockets."""
+    base = "%s/%s" % (proc, pid)
+    lines, rows = [], {}
+    try:
+        tids = sorted(os.listdir(base + "/task"), key=lambda t: (len(t), t))
+    except OSError as e:
+        return ["thread dump failed: %s" % e]
+    for tid in tids:
+        t = "%s/task/%s/" % (base, tid)
+        comm = state = wchan = call = "?"
+        try:
+            comm = _read(t + "comm")
+        except OSError:
+            pass
+        try:
+            state = _read(t + "stat").rpartition(")")[2].split()[0]
+        except (OSError, IndexError):
+            pass
+        try:
+            wchan = _read(t + "wchan") or "0"
+        except OSError:
+            pass
+        try:
+            first = _read(t + "syscall").split()[0]
+            call = SYSCALLS.get(int(first), first) if first.isdigit() else first
+        except (OSError, IndexError):
+            pass
+        rows.setdefault((comm, state, wchan, call), []).append(tid)
+    for (comm, state, wchan, call), ids in rows.items():
+        lines.append("thread x%d tid=%s%s comm=%s state=%s wchan=%s syscall=%s"
+                     % (len(ids), ids[0], "..." if len(ids) > 1 else "", comm, state, wchan, call))
+    inodes = set()
+    try:
+        for fd in os.listdir(base + "/fd"):
+            try:
+                link = os.readlink("%s/fd/%s" % (base, fd))
+            except OSError:
+                continue
+            if link.startswith("socket:[") and link.endswith("]"):
+                inodes.add(link[8:-1])
+    except OSError:
+        pass
+    for name in ("tcp", "tcp6"):
+        try:
+            table = _read("%s/net/%s" % (base, name)).splitlines()[1:]
+        except OSError:
+            continue
+        for row in table:
+            try:
+                f = row.split()
+                if f[9] not in inodes:
+                    continue
+                tx, rx = f[4].split(":")
+                lines.append("tcp %s -> %s %s tx_queue=%d rx_queue=%d retransmits=%d timer=%s"
+                             % (_hex_addr(f[1]), _hex_addr(f[2]), TCP_STATES.get(f[3], f[3]),
+                                int(tx, 16), int(rx, 16), int(f[6], 16), f[5]))
+            except (IndexError, ValueError):
+                continue
+    return lines[:60]
+
+
 class Upstream(Exception):
     """The cloud or the daemon did not answer. refused: the connection was refused, so nothing was sent."""
 
@@ -289,6 +371,9 @@ class Daemon:
             self.suspect, self.last_restart = None, now
             log("[%s] %s, restarting daemon" % (self.acc.id, "daemon does not answer /health" if dead
                                               else "printer status did not change after a probe"))
+            if self.running():
+                for line in thread_dump(self.proc.pid):
+                    log("[%s] %s" % (self.acc.id, line))
             self.restart()
 
     def monitor(self):

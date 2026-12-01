@@ -167,3 +167,39 @@ def test_mint_asks_for_the_full_url_and_keeps_the_protocols(monkeypatch):
     monkeypatch.setattr(camera.srv, "call", lambda method, url, **k: paths.append(url) or (200, b'{"url": "u"}', "application/json"))
     assert camera.mint_url(acc, "S1", "?protocols=tutk") == ("u", None)
     assert paths == ["/camera/S1/url?full=1&protocols=tutk"]
+
+
+def fake_proc(tmp_path):
+    base = tmp_path / "42"
+    for tid, comm, stat, call in (("42", "main", "S", "98 0x1 0x80"), ("43", "mqtt", "S", "73 0x2")):
+        t = base / "task" / tid
+        t.mkdir(parents=True)
+        (t / "comm").write_text(comm + "\n")
+        (t / "stat").write_text("%s (%s) %s 1 1\n" % (tid, comm, stat))
+        (t / "wchan").write_text("0\n")
+        (t / "syscall").write_text(call + "\n")
+    (base / "fd").mkdir()
+    os.symlink("socket:[555]", base / "fd" / "3")
+    os.symlink("/dev/null", base / "fd" / "4")
+    (base / "net").mkdir()
+    (base / "net" / "tcp").write_text(
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+        "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 111 1\n"
+        "   1: 0A00000A:C350 0100A8C0:22B3 01 00001F40:00000000 01:00000064 00000005  1000        0 555 2\n")
+    (base / "net" / "tcp6").write_text("  sl  local_address rem_address   st\n")
+    return tmp_path
+
+
+def test_thread_dump_reads_threads_and_sockets(tmp_path):
+    import server
+    lines = server.thread_dump(42, str(fake_proc(tmp_path)))
+    assert "thread x1 tid=42 comm=main state=S wchan=0 syscall=futex" in lines
+    assert "thread x1 tid=43 comm=mqtt state=S wchan=0 syscall=ppoll" in lines
+    assert ("tcp 10.0.0.10:50000 -> 192.168.0.1:8883 ESTABLISHED tx_queue=8000 rx_queue=0 retransmits=5 timer=01:00000064"
+            in lines)
+    assert len(lines) == 3
+
+
+def test_thread_dump_survives_a_missing_process(tmp_path):
+    import server
+    assert server.thread_dump(1, str(tmp_path))[0].startswith("thread dump failed")
