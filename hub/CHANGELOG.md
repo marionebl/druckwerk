@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.55.1
+
+- Bridge: the daemon now calls the plugin's `refresh_connection` once per second on its agent thread, as the vendor slicer does. Before, the daemon never called it. Live 3.53.0 with Home Assistant's Bambu integration paused still showed `send_message` hanging every 7 to 9 minutes, and the bridge restarted the daemon after about 130 s each time. The daemon logs the first return value at info and a non-zero return at warn, at most once per minute.
+
 ## 3.55.0 (unreleased)
 
 - App backup: leaves out the slicer jobs (`/data/jobs`, the last 10 slices) and the fetched printer cloud files (`/data/cloud`, up to 500 MB). The app makes both again on demand. A restored backup has no slicer jobs, and the History fetches a cloud file again when it needs it.
