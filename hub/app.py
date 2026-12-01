@@ -1599,6 +1599,17 @@ class App:
         return {"plate": check["plate_type"], "confidence": check["plate_confidence"], "reason": check["plate_reason"],
                 "set": self.autostart.apply_plate(serial, check), "image": check["image"]}
 
+    def post_printer_plate_detect(self, h, m, q, c):
+        serial = m.group(1)
+        self.printer_access(c, serial)
+        if self.access.role(c, serial) != "admin":
+            raise Forbidden("rule: only an admin of the printer can detect its build plate")
+        check = self.autostart.plate_check(serial)
+        if check["result"] == "error":
+            raise RuntimeError(check["reason"])
+        return {"plate": check["plate_type"], "confidence": check["plate_confidence"], "reason": check["plate_reason"],
+                "set": self.autostart.apply_plate(serial, check), "image": check["image"]}
+
     def post_drying_stop(self, h, m, q, c):
         serial = m.group(1)
         self.printer_access(c, serial)
