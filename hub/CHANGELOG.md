@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.1
+
+- Tests only: `hub/queue/tests/test_plate.py` is now `test_plate_type.py`. Its name was the same as `hub/tests/test_plate.py`, so one pytest run over both test folders stopped at collection. No change to the app.
+
 ## 3.54.0
 
 - A print no longer starts on the wrong build plate. Live 2026-12-01 showed a job sliced for the Textured PEI Plate waiting for a printer that a person believed had the smooth High Temp Plate. Nothing warned. The printer does not report its plate, so the plate in the printer is the value that a person sets (the `plate` field of the printer setup, now also on the printer page).
