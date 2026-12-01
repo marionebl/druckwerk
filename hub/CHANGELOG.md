@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.55.0 (unreleased)
+
+- App backup: leaves out the slicer jobs (`/data/jobs`, the last 10 slices) and the fetched printer cloud files (`/data/cloud`, up to 500 MB). The app makes both again on demand. A restored backup has no slicer jobs, and the History fetches a cloud file again when it needs it.
+
 ## 3.53.0
 
 - Bridge: live video and camera stills now run in their own short-lived process. The daemon no longer loads the vendor video library (libBambuSource). It only makes the camera URL. Live 2026-11-30 showed the vendor plugin going silent 1 to 14 minutes after each live stream started, then a plugin call never returned, and the bridge restarted the daemon after about 130 s. Both vendor libraries shared one process, and the video library is the likely cause.
