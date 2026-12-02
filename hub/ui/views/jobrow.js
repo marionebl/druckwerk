@@ -6,15 +6,19 @@ import { resliceForPlate } from './detail.js';
 
 export const WAITING = ['queued', 'pending_approval'];
 const STARTED = ['starting', 'printing'];
-export const cancelledText = (j) => (STARTED.includes(j.state) ? 'Print stopped' : 'Cancelled');
+// A cancel during the upload ends the job when the send returns; the print is stopped if the file arrived.
+const STOPS = ['sending', ...STARTED];
+export const cancelledText = (j) => (j.state === 'sending' ? 'Cancelling' : STARTED.includes(j.state) ? 'Print stopped' : 'Cancelled');
 // A started job's cancel stops the print on the printer, which cannot be undone.
 export function confirmCancel(j) {
-  if (!STARTED.includes(j.state)) return Promise.resolve(true);
+  if (!STOPS.includes(j.state)) return Promise.resolve(true);
+  const what = j.state === 'sending' ? 'is being sent to the printer. Cancel stops the print as soon as the file has arrived.' : 'has started. Cancel stops the print on the printer.';
   return modal('Stop this print?', (close) => h('div', { class: 'body' },
-    h('p', { style: 'margin:0' }, `${j.name || j.file} has started. Cancel stops the print on the printer. A stopped print cannot be resumed.`),
+    h('p', { style: 'margin:0' }, `${j.name || j.file} ${what} A stopped print cannot be resumed.`),
     h('div', { class: 'row', style: 'gap:8px' }, btn('Stop print', () => close(true), 'danger'), btn('Keep printing', () => close(false)))));
 }
 export const STATE = { pending_approval: ['Needs approval', 'warn'], queued: ['Queued', ''], sending: ['Sending', 'ok'], starting: ['Starting', 'ok'], printing: ['Printing', 'ok'], drying: ['Drying', 'ok'], done: ['Done', 'ok'], failed: ['Failed', 'err'], cancelled: ['Cancelled', ''] };
+export const stateOf = (j) => (j.cancel_requested ? ['Cancelling', 'warn'] : STATE[j.state] || [j.state, '']);
 export const PLATES = ['Textured PEI Plate', 'Cool Plate', 'Engineering Plate', 'High Temp Plate', 'Supertack Plate'];
 export const shortPlate = (name) => String(name || '').replace(/ Plate$/, '');
 // The "Plate in the printer" choice of a start. Both lines share one grid cell, so the height is the same in every state.
@@ -247,7 +251,7 @@ function bedTag(j, state, why) {
 //      tl: true for the History item layout (no position column, one-line title, date first), as on the printer page }
 export function jobRow(j, o) {
   const { ctx, group, idx, order, tl } = o, e = env(ctx, o.printers);
-  const [stl, cls] = STATE[j.state] || [j.state, ''];
+  const [stl, cls] = stateOf(j);
   const waiting = j.state === 'queued', pending = j.state === 'pending_approval';
   const admin = e.isAdminFor(j), own = e.isOwn(j);
   const canOrder = !!order && (waiting || pending) && (admin || own);

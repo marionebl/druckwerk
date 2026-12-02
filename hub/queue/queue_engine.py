@@ -303,7 +303,10 @@ class Queue:
                 self._save()
                 return job
             if job["state"] == "sending":
-                raise QueueError("the file is still being sent to the printer; cancel again when the job shows Starting")
+                # The upload cannot be cut off here; start() ends the job when the send returns.
+                job["cancel_requested"] = True
+                self._save()
+                return job
             if job["state"] in ("starting", "printing"):
                 return self._stop(job)
             if job["state"] not in WAITING:
@@ -459,6 +462,8 @@ class Queue:
         except BaseException as e:  # a bad request: nothing was sent
             self._unreserve(job, str(e))
             raise
+        if job.get("cancel_requested"):
+            return self._cancel_sent(job, err and not unsure)
         if unsure:  # a timeout: the file may be on the printer, a second send could print twice
             with self.lock:
                 self._finish(job, "failed", SEND_LOST)
@@ -471,6 +476,23 @@ class Queue:
             job.update(state="drying" if dry else "starting", error=None, started_at=self.clock())
             self._save()
             return job
+
+    def _cancel_sent(self, job, refused):
+        """A cancel came while the file was sent. A file that may have reached the printer gets a stop."""
+        with self.lock:
+            job.pop("cancel_requested", None)
+            if refused:
+                self._finish(job, "cancelled", "cancelled during the upload")
+                self._save()
+            else:
+                job.update(state="starting", error=None, started_at=self.clock())
+                try:
+                    self._stop(job)
+                except QueueError as e:  # the job stays starting, so a person sees why and can cancel again
+                    job["error"] = str(e)
+                    self._save()
+                    raise
+        raise QueueError("the job was cancelled while the file was sent")
 
     def _unreserve(self, job, error):
         with self.lock:

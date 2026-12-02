@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.60.0 (unreleased)
+
+- Queue: Cancel works while the file is sent to the printer. The job shows "Cancelling" until the send ends. If the printer got the file, Druckwerk stops the print at once (during heating or calibration, before anything prints); a refused send ends the job as cancelled. Before, the cancel was refused until the job showed Starting.
+
 ## 3.59.0 (unreleased)
 
 - Setup: new printer switch "Print beside old parts" (`beside_parts`, off by default). Off, every job waits for an empty plate as before. It stays off until a test print on the real printer has shown the moves are safe.
