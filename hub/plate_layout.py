@@ -344,19 +344,35 @@ class _Near:
 # ---------------------------------------------------------------- reading
 
 def _sections(lines):
-    """Index range [s, e) of the print body between the start and end G-code."""
+    """Index range [s, e) of the print body between the start and end G-code.
+
+    The slicer's markers come first. Browser-sliced files have none, so the body then starts at the
+    `; filament start gcode` comment (or the first layer change) and ends at `; filament end gcode`.
+    """
     n = len(lines)
-    s = 0
+    s = None
     for i, ln in enumerate(lines):
         if ln.startswith("; MACHINE_START_GCODE_END"):
             s = i + 1
             break
-    e = n
+    if s is None:
+        for i, ln in enumerate(lines):
+            if ln.startswith("; filament start gcode") or ln.startswith("; CHANGE_LAYER") or ln.startswith(";LAYER_CHANGE"):
+                s = i
+                break
+    if s is None:
+        s = 0
+    e = None
     for i in range(n - 1, s - 1, -1):
         if lines[i].startswith("; MACHINE_END_GCODE_START"):
             e = i
             break
-    return s, e
+    if e is None:
+        for i in range(n - 1, s - 1, -1):
+            if lines[i].startswith("; filament end gcode"):
+                e = i
+                break
+    return s, (n if e is None else e)
 
 
 def _header(lines, s, e):
@@ -530,6 +546,11 @@ def parse(text):
         if ev is not None:
             _note_fixed(fixed, ev, "end", i, was)
 
+    why = []
+    if not any(p["kind"] == "G28 Z" for p in fixed["probes"]):
+        why.append("no Z-home probe (G28 Z) found in the start G-code")
+    if not fixed["g29"]:
+        why.append("no bed leveling line (G29 A) found in the start G-code")
     objects = []
     for oid, acc in objs.items():
         if acc.pts:
@@ -544,6 +565,8 @@ def parse(text):
         "clearance": clearance,
         "bed": [list(p) for p in bed],
         "fixed": fixed,
+        "hazards_ok": not why,
+        "hazards_reason": "; ".join(why),
         "body_macros": [{"line": i + 1, "name": ev[1] if ev[0] == "macro" else ev[0]} for i, ev in body_events],
     }
 
@@ -601,6 +624,8 @@ def _bed_fits(hull, dx, dy, bed, bb):
 def _check(layout, dx, dy, leftovers, first_only=False):
     R = layout["clearance"]
     out = []
+    if leftovers and not layout.get("hazards_ok"):
+        return ["the start G-code spots are unknown: %s" % (layout.get("hazards_reason") or "not checked")]
     bed = _tuples(layout["bed"])
     hull = _tuples(layout["body_hull"])
     if not bed:
@@ -641,6 +666,8 @@ def conflicts(layout, dx, dy, leftovers):
 
 def keepable(layout, dx, dy):
     """True when the shifted objects stay clear of the start G-code's probe, sweep and purge spots of a later job."""
+    if not layout.get("hazards_ok"):
+        return False
     R = layout["clearance"]
     pts = _hazard_points(layout)
     segs = _hazard_segments(layout)
@@ -680,7 +707,7 @@ def place(layout, leftovers, prefer_keepable=True, step=5):
     """
     bed = _tuples(layout["bed"])
     hull = _tuples(layout["body_hull"])
-    if not bed or not hull:
+    if not bed or not hull or (leftovers and not layout.get("hazards_ok")):
         return None
     R = layout["clearance"]
     if _fixed_conflicts(layout, leftovers, True):

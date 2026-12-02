@@ -92,6 +92,31 @@ def test_parse_arcs_cover_the_whole_circle():
     assert max(xs) >= 70 and min(xs) <= 50 and max(ys) >= 60 and min(ys) <= 40
 
 
+def test_parse_without_slicer_markers_finds_the_start_spots(text):
+    # browser-sliced files have no MACHINE_START/END markers; the body starts at the filament start comment
+    bare = text.replace("; MACHINE_START_GCODE_END\n", "").replace("; MACHINE_END_GCODE_START\n", "; filament end gcode \n")
+    bare = bare.replace("; remaining object ids: 8,12", "; filament start gcode\n; remaining object ids: 8,12", 1)
+    lay = pl.parse(bare)
+    ref = pl.parse(text)
+    assert lay["fixed"]["probes"] and lay["fixed"]["sweeps"] and len(lay["fixed"]["g29"]) == 1
+    assert [(p["x"], p["y"]) for p in lay["fixed"]["probes"]] == [(p["x"], p["y"]) for p in ref["fixed"]["probes"]]
+    assert lay["hazards_ok"] and len(lay["objects"]) == 15
+
+
+def test_missing_hazard_data_fails_closed(text):
+    broken = text.replace("G28 Z P0 T250", "; gone").replace("G29 A1", ";G29").replace("G29 A2", ";G29")
+    lay = pl.parse(broken)
+    assert lay["hazards_ok"] is False and "G28 Z" in lay["hazards_reason"] and "G29" in lay["hazards_reason"]
+    assert pl.parse(text)["hazards_ok"] is True
+    assert pl.conflicts(lay, 0, 0, [BOTTOM_LEFT]) != []
+    assert pl.conflicts(lay, *CORNER, [BOTTOM_LEFT]) != []
+    assert not pl.keepable(lay, *CORNER)
+    assert pl.place(lay, [BOTTOM_LEFT]) is None
+    # an empty plate prints as sliced
+    assert pl.conflicts(lay, 0, 0, []) == []
+    assert pl.place(lay, []) == (0, 0)
+
+
 # ---------------------------------------------------------------- rules
 
 def test_conflicts_rejects_a_leftover_at_the_centre(layout):
@@ -122,7 +147,7 @@ def test_conflicts_clearance_is_a_distance_not_an_overlap(layout):
 
 
 def test_keepable():
-    lay = {"clearance": 10.0, "objects": [{"hull": [[0, 0], [20, 0], [20, 20], [0, 20]]}],
+    lay = {"hazards_ok": True, "clearance": 10.0, "objects": [{"hull": [[0, 0], [20, 0], [20, 20], [0, 20]]}],
            "fixed": {"probes": [{"x": 50.0, "y": 50.0, "kind": "G28 Z"}], "sweeps": [], "extrusions": [], "g29": []}}
     assert pl.keepable(lay, 0, 0)
     assert not pl.keepable(lay, 35, 35)  # 20 mm from the object's corner is fine, 10 mm shifted in is not
@@ -160,7 +185,7 @@ def test_place_returns_none_when_the_plate_is_full(layout):
 
 
 def test_place_ranking_keepable_then_origin():
-    lay = {"clearance": 10.0, "bed": [[0, 0], [100, 0], [100, 100], [0, 100]],
+    lay = {"hazards_ok": True, "clearance": 10.0, "bed": [[0, 0], [100, 0], [100, 100], [0, 100]],
            "body_hull": [[40, 40], [60, 40], [60, 60], [40, 60]],
            "objects": [{"hull": [[40, 40], [60, 40], [60, 60], [40, 60]]}],
            "fixed": {"probes": [{"x": 50.0, "y": 50.0, "kind": "G28 Z"}], "sweeps": [], "extrusions": [], "g29": []}}
