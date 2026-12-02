@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.59.1
+
+- Bridge: the daemon sets up the Bambu network plugin the way Bambu Studio does. It registers `queue_on_main`, which runs the plugin's deferred work on one dedicated thread of the shim, and it registers all callbacks before `start()`. The daemon logs the return code of `set_queue_on_main` and the first time the plugin uses it.
+- Why: the plugin stops reading its MQTT socket a few minutes after each connect (3.57.2 live logs). The shim never registered `queue_on_main` and registered callbacks after `start()`. This tests whether either difference causes the stall.
+
 ## 3.59.0 (unreleased)
 
 - Setup: new printer switch "Print beside old parts" (`beside_parts`, off by default). Off, every job waits for an empty plate as before. It stays off until a test print on the real printer has shown the moves are safe.
