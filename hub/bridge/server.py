@@ -62,6 +62,11 @@ STATUS_STALE = float(env("DW_STATUS_STALE", "600"))
 # Live 2026-11-29: the daemon kept running but every /status call timed out for hours, until a restart. A printer whose status
 # fails this long is probed like after a camera timeout, and the daemon restarts when the probe gets no answer.
 STATUS_DEAD = float(env("DW_STATUS_DEAD", "120"))
+# Live 2026-12-02: the plugin stops reading its MQTT socket, the broker closes the connection (CLOSE_WAIT, unread bytes) and the
+# daemon never recovers. Restart after the broker closed it for MQTT_CLOSED seconds, not sooner than 60 s after a start or a restart.
+MQTT_PORT = 8883
+MQTT_CLOSED = float(env("DW_MQTT_CLOSED", "15"))
+MQTT_GAP = 60.0
 PRINT_DAEMON_TIMEOUT = float(env("DW_PRINT_TIMEOUT", "280"))  # seconds; the app waits 300 s, so the bridge answers first
 RETRY_WINDOW = float(env("DW_RETRY_WINDOW", "60"))  # seconds a print start or command waits for a daemon that is not up
 UPLOAD_MAX = 64 * 1024 * 1024  # the hub takes uploads up to this size (hub/files.py MAX_UPLOAD); the body carries it as base64
@@ -102,6 +107,47 @@ def _hex_addr(text):
     return "%s:%d" % (host, int(port, 16))
 
 
+def tcp_rows(pid, proc="/proc"):
+    """The TCP sockets of the process as (local, remote, state, tx_queue, rx_queue, retransmits, timer). Read errors give fewer rows."""
+    base = "%s/%s" % (proc, pid)
+    inodes, rows = set(), []
+    try:
+        for fd in os.listdir(base + "/fd"):
+            try:
+                link = os.readlink("%s/fd/%s" % (base, fd))
+            except OSError:
+                continue
+            if link.startswith("socket:[") and link.endswith("]"):
+                inodes.add(link[8:-1])
+    except OSError:
+        pass
+    for name in ("tcp", "tcp6"):
+        try:
+            table = _read("%s/net/%s" % (base, name)).splitlines()[1:]
+        except OSError:
+            continue
+        for row in table:
+            try:
+                f = row.split()
+                if f[9] not in inodes:
+                    continue
+                tx, rx = f[4].split(":")
+                rows.append((_hex_addr(f[1]), _hex_addr(f[2]), TCP_STATES.get(f[3], f[3]),
+                             int(tx, 16), int(rx, 16), int(f[6], 16), f[5]))
+            except (IndexError, ValueError):
+                continue
+    return rows
+
+
+def mqtt_closed(pid, proc="/proc"):
+    """Bytes unread on the MQTT sockets (port 8883) that the broker closed, or None. None also when one is still ESTABLISHED."""
+    rows = [r for r in tcp_rows(pid, proc) if r[1].rpartition(":")[2] == str(MQTT_PORT)]
+    if any(r[2] == "ESTABLISHED" for r in rows):
+        return None
+    waiting = [r for r in rows if r[2] == "CLOSE_WAIT"]
+    return sum(r[4] for r in waiting) if waiting else None
+
+
 def thread_dump(pid, proc="/proc"):
     """Lines that say what each thread of the process waits on and the state of its TCP sockets."""
     base = "%s/%s" % (proc, pid)
@@ -134,33 +180,9 @@ def thread_dump(pid, proc="/proc"):
     for (comm, state, wchan, call), ids in rows.items():
         lines.append("thread x%d tid=%s%s comm=%s state=%s wchan=%s syscall=%s"
                      % (len(ids), ids[0], "..." if len(ids) > 1 else "", comm, state, wchan, call))
-    inodes = set()
-    try:
-        for fd in os.listdir(base + "/fd"):
-            try:
-                link = os.readlink("%s/fd/%s" % (base, fd))
-            except OSError:
-                continue
-            if link.startswith("socket:[") and link.endswith("]"):
-                inodes.add(link[8:-1])
-    except OSError:
-        pass
-    for name in ("tcp", "tcp6"):
-        try:
-            table = _read("%s/net/%s" % (base, name)).splitlines()[1:]
-        except OSError:
-            continue
-        for row in table:
-            try:
-                f = row.split()
-                if f[9] not in inodes:
-                    continue
-                tx, rx = f[4].split(":")
-                lines.append("tcp %s -> %s %s tx_queue=%d rx_queue=%d retransmits=%d timer=%s"
-                             % (_hex_addr(f[1]), _hex_addr(f[2]), TCP_STATES.get(f[3], f[3]),
-                                int(tx, 16), int(rx, 16), int(f[6], 16), f[5]))
-            except (IndexError, ValueError):
-                continue
+    for local, remote, state, tx, rx, retrans, timer in tcp_rows(pid, proc):
+        lines.append("tcp %s -> %s %s tx_queue=%d rx_queue=%d retransmits=%d timer=%s"
+                     % (local, remote, state, tx, rx, retrans, timer))
     return lines[:60]
 
 
@@ -281,6 +303,8 @@ class Daemon:
         self.suspect = None  # {serial, since, silent} of a camera URL timeout that still needs a look
         self.bad_since = None  # since when /health did not answer although the process runs
         self.status_bad = {}  # serial -> since when its /status calls fail
+        self.mqtt_since = None  # since when the broker has closed the MQTT connection
+        self.last_mqtt_restart = 0.0
         threading.Thread(target=self.loop, daemon=True).start()
         threading.Thread(target=self.monitor, daemon=True).start()
 
@@ -376,6 +400,30 @@ class Daemon:
                     log("[%s] %s" % (self.acc.id, line))
             self.restart()
 
+    def check_mqtt(self, now, proc="/proc"):
+        """Restart a daemon whose MQTT connection the broker closed MQTT_CLOSED seconds ago. A /proc error counts as no."""
+        try:
+            unread = mqtt_closed(self.proc.pid, proc) if self.running() else None
+        except Exception:  # noqa: BLE001 - the monitor must go on
+            unread = None
+        if unread is None:
+            self.mqtt_since = None
+            return
+        if self.mqtt_since is None:
+            self.mqtt_since = now
+        if (now - self.mqtt_since < MQTT_CLOSED or now - self.started < MQTT_GAP
+                or now - self.last_mqtt_restart < MQTT_GAP):
+            return
+        with self.busy_lock:
+            if self.busy:
+                return  # look again at the next tick
+            self.mqtt_since, self.last_mqtt_restart = None, now
+            log("[%s] MQTT connection closed by the broker for %.0fs (CLOSE_WAIT, %d bytes unread), restarting daemon"
+                % (self.acc.id, MQTT_CLOSED, unread))
+            for line in thread_dump(self.proc.pid, proc):
+                log("[%s] %s" % (self.acc.id, line))
+            self.restart()
+
     def monitor(self):
         while not self.dead:
             time.sleep(STATUS_SAMPLE)
@@ -385,6 +433,7 @@ class Daemon:
                 now = time.time()
                 self.sample(now)
                 self.check(now)
+                self.check_mqtt(now)
             except Exception as e:  # the monitor must not die
                 log("[%s] monitor: %s" % (self.acc.id, type(e).__name__))
 

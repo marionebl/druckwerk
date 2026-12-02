@@ -203,3 +203,91 @@ def test_thread_dump_reads_threads_and_sockets(tmp_path):
 def test_thread_dump_survives_a_missing_process(tmp_path):
     import server
     assert server.thread_dump(1, str(tmp_path))[0].startswith("thread dump failed")
+
+
+def mqtt_proc(tmp_path, *socks):
+    """A fake /proc/42 whose sockets go to the MQTT port; socks are (state, rx_bytes) pairs."""
+    base = tmp_path / "42"
+    (base / "fd").mkdir(parents=True)
+    (base / "net").mkdir()
+    (base / "task" / "42").mkdir(parents=True)
+    (base / "task" / "42" / "comm").write_text("main\n")
+    rows = ["  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode"]
+    for i, (state, rx) in enumerate(socks):
+        os.symlink("socket:[%d]" % (700 + i), base / "fd" / str(3 + i))
+        rows.append("   %d: 0A00000A:C35%d 0100A8C0:22B3 %s 00000000:%08X 00:00000000 00000000  1000        0 %d 2"
+                    % (i, i, state, rx, 700 + i))
+    (base / "net" / "tcp").write_text("\n".join(rows) + "\n")
+    (base / "net" / "tcp6").write_text("  sl  local_address rem_address   st\n")
+    return str(tmp_path)
+
+
+def mqtt_daemon(monkeypatch, busy=0):
+    import server
+    d = server.Daemon.__new__(server.Daemon)
+    d.acc, d.proc = SimpleNamespace(id="a1"), SimpleNamespace(pid=42, poll=lambda: None)
+    d.busy_lock, d.busy = threading.Lock(), busy
+    d.started, d.last_restart, d.mqtt_since, d.last_mqtt_restart = 0.0, 0.0, None, 0.0
+    d.restarts_seen, logs = [], []
+    d.restart = lambda: d.restarts_seen.append(1)
+    monkeypatch.setattr(server, "log", logs.append)
+    return d, logs
+
+
+def test_mqtt_closed_for_15s_restarts_once_and_logs_a_dump(tmp_path, monkeypatch):
+    proc = mqtt_proc(tmp_path, ("08", 3600))
+    d, logs = mqtt_daemon(monkeypatch)
+    d.check_mqtt(1000.0, proc)
+    d.check_mqtt(1010.0, proc)
+    assert d.restarts_seen == []
+    d.check_mqtt(1015.0, proc)
+    assert d.restarts_seen == [1]
+    assert logs[0] == "[a1] MQTT connection closed by the broker for 15s (CLOSE_WAIT, 3600 bytes unread), restarting daemon"
+    assert any("CLOSE_WAIT" in line and line.startswith("[a1] tcp ") for line in logs[1:])
+    d.check_mqtt(1020.0, proc)
+    d.check_mqtt(1040.0, proc)  # timer restarted, and the last restart is under 60 s old
+    assert d.restarts_seen == [1]
+
+
+def test_mqtt_closed_for_less_than_15s_does_not_restart(tmp_path, monkeypatch):
+    d, _ = mqtt_daemon(monkeypatch)
+    d.check_mqtt(1000.0, mqtt_proc(tmp_path, ("08", 10)))
+    d.check_mqtt(1014.0, mqtt_proc(tmp_path / "x", ("08", 10)))
+    assert d.restarts_seen == []
+
+
+def test_an_established_mqtt_socket_next_to_close_wait_does_not_restart(tmp_path, monkeypatch):
+    proc = mqtt_proc(tmp_path, ("08", 10), ("01", 0))
+    d, _ = mqtt_daemon(monkeypatch)
+    d.check_mqtt(1000.0, proc)
+    d.check_mqtt(1100.0, proc)
+    assert d.restarts_seen == [] and d.mqtt_since is None
+
+
+def test_a_busy_daemon_defers_the_mqtt_restart_to_the_next_tick(tmp_path, monkeypatch):
+    proc = mqtt_proc(tmp_path, ("08", 10))
+    d, _ = mqtt_daemon(monkeypatch, busy=1)
+    d.check_mqtt(1000.0, proc)
+    d.check_mqtt(1020.0, proc)
+    assert d.restarts_seen == []
+    d.busy = 0
+    d.check_mqtt(1025.0, proc)
+    assert d.restarts_seen == [1]
+
+
+def test_a_young_daemon_is_not_restarted_for_a_closed_mqtt_socket(tmp_path, monkeypatch):
+    proc = mqtt_proc(tmp_path, ("08", 10))
+    d, _ = mqtt_daemon(monkeypatch)
+    d.started = 990.0
+    d.check_mqtt(1000.0, proc)
+    d.check_mqtt(1030.0, proc)
+    assert d.restarts_seen == []
+    d.check_mqtt(1050.0, proc)
+    assert d.restarts_seen == [1]
+
+
+def test_a_missing_proc_never_raises_and_restarts_nothing(tmp_path, monkeypatch):
+    d, _ = mqtt_daemon(monkeypatch)
+    d.check_mqtt(1000.0, str(tmp_path))
+    d.check_mqtt(1100.0, str(tmp_path))
+    assert d.restarts_seen == []
