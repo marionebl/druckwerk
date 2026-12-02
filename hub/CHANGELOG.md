@@ -3,7 +3,7 @@
 ## 3.59.2
 
 - Bridge: a print start no longer hangs when the plugin's cloud MQTT connection dies during the call. Before the call, a daemon whose MQTT socket is closed (CLOSE_WAIT, none ESTABLISHED) is restarted and the bridge waits up to 30 s (`DW_FRESH_WAIT`) for its status. While the call runs, the monitor restarts the daemon after 15 s of a closed MQTT socket; that cuts the call. Other commands still wait.
-- Bridge: after such a cut the bridge asks the printer for a full report (pushall). If the printer has the job (PREPARE, SLICING, RUNNING, PAUSE, or the subtask name is the project) it answers "sent" and does not send again. If the printer is idle (IDLE, FINISH, FAILED) and has another task, it sends the job once more with the time left. With no fresh status it answers 504 as before. Never two sends without that evidence.
+- Bridge: after such a cut the bridge asks the printer for a full report (pushall). If the printer has the job (PREPARE, SLICING, RUNNING, PAUSE) it answers "sent" and does not send again. If the printer is idle (IDLE, FINISH, FAILED), it sends the job once more with the time left. With no fresh status it answers 504 as before. Never two sends without that evidence.
 - Why: live 2026-12-02. 09:51:20 UTC daemon start, 09:53:33 POST /api/print (4.7 MB), 09:53:45 watchdog "agent thread stuck in a plugin call". The daemon's MQTT socket went to CLOSE_WAIT, but the MQTT restart skips while a print runs, so the call hung for the full 280 s and the app reported a timeout. The printer had not started the job.
 
 ## 3.59.0 (unreleased)

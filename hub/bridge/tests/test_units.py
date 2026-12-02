@@ -420,10 +420,11 @@ def test_no_retry_when_the_printer_is_running_the_job(monkeypatch):
     assert json.loads(sent[0][1])["result"] == "sent"
 
 
-def test_no_retry_when_the_subtask_name_is_the_project(monkeypatch):
-    w = world(monkeypatch, prints=("hang", "ok"), state="IDLE", subtask="part")
+def test_retry_when_only_the_subtask_name_matches(monkeypatch):
+    # The last print of the same file finished: same subtask_name, but the printer did not take the new job.
+    w = world(monkeypatch, prints=("hang", "ok"), state="FINISH", subtask="part")
     sent = w.post()
-    assert w.print_calls == 1 and [s[0] for s in sent] == [200]
+    assert w.print_calls == 2 and [s[0] for s in sent] == [200]
 
 
 def test_no_retry_and_504_when_no_fresh_status_arrives(monkeypatch):

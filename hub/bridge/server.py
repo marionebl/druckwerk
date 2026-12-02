@@ -1086,7 +1086,7 @@ PRINT_TAKEN = {"PREPARE", "SLICING", "RUNNING", "PAUSE"}  # gcode_state of a pri
 PRINT_IDLE = {"IDLE", "FINISH", "FAILED"}
 
 
-def start_print(acc, serial, filename, project, data, ctype):
+def start_print(acc, serial, filename, data, ctype):
     """POST /print within PRINT_DAEMON_TIMEOUT. Live 2026-12-02: the plugin's MQTT connection died during the call and it hung.
     A daemon restart cuts the call when the monitor sees the connection closed. Then, and only when a fresh status shows
     the printer did not take the job, it is sent once more; any doubt raises Upstream (504, the print may have started)."""
@@ -1104,7 +1104,8 @@ def start_print(acc, serial, filename, project, data, ctype):
         if not d.wait_fresh(old, serial, min(end, time.time() + FRESH_WAIT)) or (p := d.report(serial)) is None:
             raise Upstream("no fresh printer status")
         state = p.get("gcode_state")
-        if state in PRINT_TAKEN or p.get("subtask_name") == project:
+        # gcode_state only: a finished earlier print of the same file has the same subtask_name.
+        if state in PRINT_TAKEN:
             log("[%s] the printer has the job (%s), not sending it again" % (acc.id, state))
             return 200, json.dumps({"result": "sent", "device_id": serial, "file": filename,
                                     "note": "the first send was cut, the printer had taken the job"}).encode(), "application/json"
@@ -1136,7 +1137,7 @@ def post_print(h, m, body):
                              ("params", None, "application/json", json.dumps(params).encode())])
     acc.upload = {"serial": serial, "stage": "create", "percent": None}
     try:
-        status, answer, actype = start_print(acc, serial, filename, params["project_name"], data, ctype)
+        status, answer, actype = start_print(acc, serial, filename, data, ctype)
     except Upstream as e:
         if not e.refused:  # a timeout or a cut connection: the file may have reached the printer, the caller must not send it again
             return h.send(504, {"error": "daemon did not answer in time; the print may have started"})
