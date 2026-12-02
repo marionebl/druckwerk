@@ -15,15 +15,30 @@ jobs:
       SERIAL: "0938BC580802444"
       MINUTES: "60"
     steps:
-      - name: Account data from the secret
+      - name: Receive the account token (sealed to a key made on this runner)
         env:
-          TOKEN: ${{ secrets.NATIVE_TEST_TOKEN }}
-          EMAIL: ${{ secrets.NATIVE_TEST_EMAIL }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          pip install -q --user --break-system-packages pynacl
           mkdir -p data/accounts/test
           python3 - <<'PY'
-          import json, os, urllib.request
-          tok, email = os.environ["TOKEN"], os.environ["EMAIL"]
+          import base64, json, os, time, urllib.request
+          from nacl import public
+          key = public.PrivateKey.generate()
+          print("PUBKEY=" + base64.b64encode(bytes(key.public_key)).decode(), flush=True)
+          url = "https://api.github.com/repos/${{ github.repository }}/contents/token.enc?ref=native-mqtt-test-key"
+          hdr = {"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github.raw"}
+          for _ in range(240):
+              try:
+                  blob = urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=30).read()
+                  break
+              except Exception:
+                  time.sleep(5)
+          else:
+              raise SystemExit("no token.enc after 20 min")
+          v = json.loads(public.SealedBox(key).decrypt(base64.b64decode(blob.strip())))
+          tok, email = v["token"], v["email"]
+          print("::add-mask::" + tok, flush=True)
           def get(path):
               req = urllib.request.Request("https://api.bambulab.com" + path, headers={"Authorization": "Bearer " + tok})
               return json.load(urllib.request.urlopen(req, timeout=30))
