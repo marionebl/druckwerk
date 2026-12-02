@@ -37,12 +37,13 @@ import slice_settings
 from gcode_guard import file_nozzle
 from ha import HAError, HAUnavailable
 from queue_access import Access, Caller, Forbidden, Grants, Unauthorized, caller_from_headers
-from queue_engine import START_STATUS_AGE, WAITING, NotFound, Queue, QueueError
+from queue_engine import BUSY, START_STATUS_AGE, WAITING, NotFound, Queue, QueueError
 from queue_peers import Peers
 from queue_registry import Registry, check_nozzles, write_json
 from remotes import Remotes, RemoteError
 from integration import JPEG_PRODUCTS, Integration
 from notify import Notifier
+from plate_plan import PRINTING, PlatePlan
 from sender import Sender
 from watchdog import Watchdog
 
@@ -207,12 +208,14 @@ class App:
         self.remotes = Remotes(data_dir, clock, lambda serial: bool(self.registry.get(serial)), log=log)
         slicer.extra_printers = self.remote_slicer_printers
         self.access = Access(self.registry, self.grants, self.get_user)
+        self.plates = PlatePlan(data_dir, share, clock, keep=self.is_last_sent,
+                                beside=lambda s: bool((self.registry.get(s) or {}).get("beside_parts")))
         self.queue = Queue(self.registry, data_dir, self.state, self._call_service, self.get_trays, clock=clock,
                            job_allowed=self.access.job_allowed, dry=Drying(self), send_print=self.send_print,
                            get_nozzle=self.installed_diameter, get_bed=self.job_bed, get_requests=self.job_requests,
                            get_start_state=lambda e: self.state(e, START_STATUS_AGE),
                            on_drop=self.drop_job_files, has_file=lambda j: os.path.isfile(self.share_path(j)),
-                           busy_until=self.busy_until, set_speed=self.set_speed, stop_print=self.stop_print)
+                           busy_until=self.busy_until, set_speed=self.set_speed, stop_print=self.stop_print, planner=self.plates)
         self._beds = {}  # share file name -> (mtime, plate the file is sliced for)
         self.plates_inbox = None  # set by hub.py when the app has a plates token
         self.media_roots = list(MEDIA_ROOTS)
@@ -238,6 +241,7 @@ class App:
         self.emit_lock = threading.Lock()  # settle() emits after it left sync_lock
         self.known = self._states_of_jobs()
         self.waiting = self._waiting_ids()
+        self.plates.sweep([j["id"] for j in self.queue.jobs if j["state"] in BUSY])
 
     # -- identity --
     def _load_secret(self):
@@ -742,6 +746,11 @@ class App:
             self.sync()
         except Exception as e:  # noqa: BLE001
             log("sync: %s" % e)
+        self.plates.sweep([j["id"] for j in self.queue.jobs if j["state"] in BUSY])
+        try:
+            self.watch_foreign_prints()
+        except Exception as e:  # noqa: BLE001
+            log("plate watch: %s" % e)
         self.autostart.tick()
         self.frames.tick()
 
@@ -864,7 +873,7 @@ class App:
         return {"serial": p["serial"], "name": p["name"], "model": p["model"], "account": p["account"],
                 "ha_prefix": p["prefix"], "plate": p["plate_type"], "nozzles": p["nozzles"],
                 "pause_entities": p["pause_entities"], "electricity_kwh_price": p.get("electricity_kwh_price") or 0,
-                "owner": p.get("owner") or ""}
+                "owner": p.get("owner") or "", "beside_parts": bool(p.get("beside_parts"))}
 
     def login(self, step):
         def run(h, m, q, c):
@@ -891,7 +900,8 @@ class App:
         model = (known and (known.get("dev_product_name") or known.get("dev_model_name"))) or old["model"]
         p = self.registry.put(serial, name=b.get("name"), model=model, account=known["account"] if known else old["account"],
                               prefix=prefix, plate_type=b.get("plate") or "", nozzles=b["nozzles"] if "nozzles" in b else old and old["nozzles"],
-                              pause_entities=b.get("pause_entities") or [], electricity_kwh_price=price, owner=owner)
+                              pause_entities=b.get("pause_entities") or [], electricity_kwh_price=price, owner=owner,
+                              beside_parts=b.get("beside_parts", bool(old and old.get("beside_parts"))) is True)
         return self.config_view(p)
 
     def delete_printer(self, h, m, q, c):
@@ -1080,6 +1090,27 @@ class App:
         if not hit or hit[0] != mtime:  # a file read per snapshot would be slow
             hit = self._beds[path] = (mtime, slice_bed(path))
         return hit[1]
+
+    def is_last_sent(self, path):
+        """The printer's last sent file stays: the integration's picture reads it."""
+        return os.path.realpath(path) in {os.path.realpath(r["last_path"]) for r in list(self.sender.results.values()) if r.get("last_path")}
+
+    def plate_is_empty(self, serial, why):
+        """A person or the plate check says the plate is clear; ignored while a print of ours is on it."""
+        busy = self.queue._busy(serial)
+        if busy and busy.get("kind") != "dry":
+            raise QueueError("this printer has a print starting or running; the plate cannot be clear")
+        return self.plates.set_state(serial, "empty", why)
+
+    def watch_foreign_prints(self):
+        """A print that Druckwerk did not start leaves parts of unknown shape on the plate."""
+        for p in self.registry.all():
+            serial = p["serial"]
+            if self.queue._busy(serial) or self.plates.plate(serial)["state"] == "unknown":
+                continue
+            v = self.printer_status(serial)
+            if v and v.get("status") in PRINTING:
+                self.plates.set_state(serial, "unknown", "a print that Druckwerk did not start ran on the printer")
 
     def share_path(self, job):
         return os.path.join(self.share, os.path.basename(job.get("file") or ""))
@@ -1585,8 +1616,22 @@ class App:
         check = self.autostart.plate_check(serial)
         if check["result"] == "error":
             raise RuntimeError(check["reason"])
+        if check["result"] == "empty":
+            try:
+                self.plate_is_empty(serial, "the plate check found it empty")
+            except QueueError:
+                pass  # a print of ours is on it: the check cannot have seen an empty plate
         return {"plate": check["plate_type"], "confidence": check["plate_confidence"], "reason": check["plate_reason"],
                 "set": self.autostart.apply_plate(serial, check), "image": check["image"]}
+
+    def post_printer_plate_clear(self, h, m, q, c):
+        serial = m.group(1)
+        self.printer_access(c, serial)
+        if self.access.role(c, serial) != "admin":
+            raise Forbidden("rule: only an admin of the printer can say its plate is clear")
+        entry = self.plate_is_empty(serial, "%s said the plate is clear" % (c.display or c.name or "a person"))
+        self.emit("queue_changed", "", None)
+        return entry
 
     def post_drying_stop(self, h, m, q, c):
         serial = m.group(1)
@@ -2127,6 +2172,7 @@ class App:
             ("POST", r"/api/printers/([^/]+)/light", w(self.post_printer_light)),
             ("POST", r"/api/printers/([^/]+)/plate", w(self.post_printer_plate)),
             ("POST", r"/api/printers/([^/]+)/plate/detect", w(self.post_printer_plate_detect)),
+            ("POST", r"/api/printers/([^/]+)/plate/clear", w(self.post_printer_plate_clear)),
             ("POST", r"/api/jobs", self.post_job),
             ("GET", r"/api/jobs/" + JOB_ID, self.get_slice),
             ("POST", r"/api/jobs/" + JOB_ID + r"/gcode", self.slicer_job(self.s.post_gcode, self.check_gcode)),
