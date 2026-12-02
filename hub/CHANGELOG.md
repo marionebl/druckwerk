@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.57.2
+
+- Bridge: the bridge restarts a daemon soon after the cloud broker closed its MQTT connection. Each monitor tick looks at the daemon's own sockets to port 8883. If one is in CLOSE_WAIT and none is ESTABLISHED for 15 s (`DW_MQTT_CLOSED`), the bridge logs a thread dump and restarts the daemon. It waits while a print start or command runs, and it restarts at most once per 60 s, never within 60 s of a start. A /proc read error counts as "not closed". The status and probe restart is unchanged.
+- Why: 3.57.1 live 2026-12-02 06:01 to 07:02 UTC. Status requests no longer hung, but `subscribe_and_pushall` hung 5 times and the daemon restarted 4 times. Each thread dump showed the MQTT socket in CLOSE_WAIT with 3.6 to 24 KB unread, so the plugin stops reading MQTT by itself. The bridge needed about 4 min (120 s of failed status calls plus a 15 s probe) to notice. It now needs about 20 s.
+
 ## 3.57.1
 
 - Bridge: status requests (`pushing` messages such as pushall) now go out at MQTT QoS 0, as Bambu Studio sends them. Print commands stay at QoS 1. The 3.55.2 thread dump showed the cause of the `send_message` hangs (live 2026-12-01 20:44 and 20:51 UTC): the daemon's MQTT connection was in CLOSE_WAIT with 35 to 50 KB of unread reports, and every plugin thread waited on a lock. The plugin stopped reading MQTT while a QoS 1 pushall waited for its receipt, and the broker then closed the connection.
