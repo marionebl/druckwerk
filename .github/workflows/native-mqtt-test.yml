@@ -15,6 +15,7 @@ jobs:
       SERIAL: "0938BC580802444"
       MINUTES: "60"
     steps:
+      - uses: actions/checkout@v4
       - name: Receive the account token (sealed to a key made on this runner)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -22,20 +23,28 @@ jobs:
           pip install -q --user --break-system-packages pynacl
           mkdir -p data/accounts/test
           python3 - <<'PY'
-          import base64, json, os, time, urllib.request
+          import base64, json, os, time, urllib.error, urllib.request
+          import sys
           from nacl import public
+          sys.path.insert(0, "hub")
+          import externals  # the cloud API rejects clients without the slicer headers
+          run = "${{ github.run_id }}"
           key = public.PrivateKey.generate()
           pub = base64.b64encode(bytes(key.public_key)).decode()
           print("PUBKEY=" + pub, flush=True)
           api = "https://api.github.com/repos/${{ github.repository }}/"
           auth = {"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json"}
           sha = json.load(urllib.request.urlopen(urllib.request.Request(api + "git/ref/heads/native-mqtt-test", headers=auth)))["object"]["sha"]
-          urllib.request.urlopen(urllib.request.Request(api + "git/refs", method="POST", headers=auth,
-              data=json.dumps({"ref": "refs/heads/native-mqtt-test-key", "sha": sha}).encode()))
-          urllib.request.urlopen(urllib.request.Request(api + "contents/pubkey.txt", method="PUT", headers=auth,
+          try:
+              urllib.request.urlopen(urllib.request.Request(api + "git/refs", method="POST", headers=auth,
+                  data=json.dumps({"ref": "refs/heads/native-mqtt-test-key", "sha": sha}).encode()))
+          except urllib.error.HTTPError as e:
+              if e.code != 422:  # 422: the branch exists from an earlier run
+                  raise
+          urllib.request.urlopen(urllib.request.Request(api + "contents/pubkey-%s.txt" % run, method="PUT", headers=auth,
               data=json.dumps({"message": "runner public key", "branch": "native-mqtt-test-key",
                                "content": base64.b64encode(pub.encode()).decode()}).encode()))
-          url = "https://api.github.com/repos/${{ github.repository }}/contents/token.enc?ref=native-mqtt-test-key"
+          url = "https://api.github.com/repos/${{ github.repository }}/contents/token-" + run + ".enc?ref=native-mqtt-test-key"
           hdr = {"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github.raw"}
           for _ in range(240):
               try:
@@ -49,7 +58,7 @@ jobs:
           tok, email = v["token"], v["email"]
           print("::add-mask::" + tok, flush=True)
           def get(path):
-              req = urllib.request.Request("https://api.bambulab.com" + path, headers={"Authorization": "Bearer " + tok})
+              req = urllib.request.Request("https://api.bambulab.com" + path, headers={**externals.CLOUD_HEADERS, "Authorization": "Bearer " + tok})
               return json.load(urllib.request.urlopen(req, timeout=30))
           uid = str(get("/v1/design-user-service/my/preference").get("uid", ""))
           devs = [d for d in get("/v1/iot-service/api/user/bind").get("devices", []) if d.get("dev_id") == os.environ["SERIAL"]]
