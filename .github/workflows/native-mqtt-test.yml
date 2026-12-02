@@ -1,0 +1,68 @@
+name: Native MQTT test
+# One-off test (branch only, never merged): run the 3.57.2 bridge natively on x86_64, without qemu, for 60 min.
+on:
+  push:
+    branches: [native-mqtt-test]
+permissions:
+  contents: read
+  packages: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      IMG: ghcr.io/marionebl/druckwerk-amd64:3.57.2
+      SERIAL: "0938BC580802444"
+      MINUTES: "60"
+    steps:
+      - name: Account data from the secret
+        env:
+          TOKEN: ${{ secrets.NATIVE_TEST_TOKEN }}
+          EMAIL: ${{ secrets.NATIVE_TEST_EMAIL }}
+        run: |
+          mkdir -p data/accounts/test
+          python3 - <<'PY'
+          import json, os, urllib.request
+          tok, email = os.environ["TOKEN"], os.environ["EMAIL"]
+          def get(path):
+              req = urllib.request.Request("https://api.bambulab.com" + path, headers={"Authorization": "Bearer " + tok})
+              return json.load(urllib.request.urlopen(req, timeout=30))
+          uid = str(get("/v1/design-user-service/my/preference").get("uid", ""))
+          devs = [d for d in get("/v1/iot-service/api/user/bind").get("devices", []) if d.get("dev_id") == os.environ["SERIAL"]]
+          print("uid found:", bool(uid), "printer found:", len(devs))
+          q = json.dumps
+          open("data/accounts/test/printers.json", "w").write(q(devs))
+          open("data/accounts/test/credentials.toml", "w").write(
+              "[cloud]\ntoken = %s\nrefresh_token = \"\"\nuid = %s\nemail = %s\n\n[printers.h2s]\nserial = %s\n"
+              % (q(tok), q(uid), q(email), q(os.environ["SERIAL"])))
+          PY
+          chmod -R a+rwX data
+      - name: Start the bridge (native amd64 image, bridge server only)
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker run -d --name dw -p 8098:8098 -v "$PWD/data:/data" -e DW_DATA=/data --entrypoint python3 "$IMG" -I /opt/bridge/server.py
+          for i in $(seq 60); do curl -sf localhost:8098/api/health >/dev/null && break; sleep 5; done
+          curl -s localhost:8098/api/health | python3 -c 'import json,sys; h=json.load(sys.stdin); print(json.dumps(h)[:600])'
+      - name: Poll status every 5 s and a snapshot every 10 s, like Home Assistant
+        run: |
+          end=$(( $(date +%s) + MINUTES * 60 )); n=0
+          while [ "$(date +%s)" -lt "$end" ]; do
+            code=$(curl -s -o /tmp/s.json -D /tmp/h.txt -w '%{http_code}' -m 10 "localhost:8098/api/status/$SERIAL" || echo 000)
+            age=$(grep -i '^x-status-age' /tmp/h.txt | tr -d '\r' | cut -d' ' -f2)
+            echo "$(date -u +%H:%M:%S) status=$code age=${age:-none}" >> poll.log
+            if [ $((n % 2)) -eq 0 ]; then curl -s -o /dev/null -m 20 "localhost:8098/api/camera/$SERIAL/snapshot" & fi
+            n=$((n + 1)); sleep 5
+          done
+      - name: Results
+        if: always()
+        run: |
+          docker logs dw > bridge.log 2>&1 || true
+          echo "== counts"
+          for p in "MQTT connection closed by the broker" "printer status did not change" "agent thread stuck" "TimeoutError" "server_connected" "restarting daemon"; do
+            printf '%s: %s\n' "$p" "$(grep -c "$p" bridge.log)"; done
+          echo "poll answers by status code:"; awk '{print $2}' poll.log | sort | uniq -c
+          echo "polls with age > 60 s:"; awk '{split($3,a,"="); if (a[2]+0 > 60) c++} END {print c+0}' poll.log
+          echo "== bridge log (tail 300)"; tail -n 300 bridge.log
+      - name: Remove the account data
+        if: always()
+        run: docker rm -f dw >/dev/null 2>&1; sudo rm -rf data
