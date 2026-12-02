@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.59.0 (unreleased)
+
+- Setup: new printer switch "Print beside old parts" (`beside_parts`, off by default). Off, every job waits for an empty plate as before. It stays off until a test print on the real printer has shown the moves are safe.
+- Queue: the next print starts beside parts of earlier prints on the plate, with no reslice. Druckwerk measures each queued file once (in the background, kept in `layouts/` of the data folder) and plans the queue per printer: where each job sits, which parts stay on the plate and where the toolhead may not go. A job that fits beside the leftovers is sent as a shifted copy of its file (`<name>.dw-<job id>.gcode.3mf`, X/Y shifted, travels near old parts lifted in Z) after an independent check of the new G-code; the copy is deleted when the job ends.
+- Queue: when no further job fits, the queue shows a "Clear the plate" row before the next job. Every queue change (add, reorder, move, cancel, skip) plans again by itself.
+- Plate state per printer (`empty`, `parts`, `unknown`, in `plates_state.json`): a finished print leaves its parts, a failed or cancelled print or a print Druckwerk did not start makes it `unknown`. `POST /api/printers/<serial>/plate/clear` and a plate check or Detect that finds the plate empty reset it, so the keep-out zones are gone.
+- Auto-start: with parts on the plate on purpose, the plate check lists them (position in words and mm, height) and answers `empty` when nothing else of print size is there; the new answer `bare: yes` says the plate is completely free and resets it.
+- 3D view: the queue and history views draw the keep-out zone (toolhead clearance around each leftover) and the shifted job.
+- The vendor's start G-code may pause a print when old parts are on the plate (foreign object detection). Druckwerk does not change it; a real print test is open.
+
 ## 3.57.2
 
 - Bridge: the bridge restarts a daemon soon after the cloud broker closed its MQTT connection. Each monitor tick looks at the daemon's own sockets to port 8883. If one is in CLOSE_WAIT and none is ESTABLISHED for 15 s (`DW_MQTT_CLOSED`), the bridge logs a thread dump and restarts the daemon. It waits while a print start or command runs, and it restarts at most once per 60 s, never within 60 s of a start. A /proc read error counts as "not closed". The status and probe restart is unchanged.

@@ -55,6 +55,7 @@ export async function mount(ctx, root) {
       pause: h('input', { type: 'text', value: (c.pause_entities || []).join(', '), placeholder: 'switch.printer_power, input_boolean.pause_printing' }),
       price: h('input', { type: 'number', step: '0.01', min: 0, value: c.electricity_kwh_price || '' }),
       owner: h('select', { 'data-field': 'owner' }, h('option', { value: '' }, 'No owner')),
+      beside: h('input', { type: 'checkbox', checked: !!c.beside_parts, 'data-field': 'beside_parts' }),
     };
     // The nozzles the owner has; the one in the printer is read from Home Assistant and never saved.
     const lib = (c.nozzles || []).map((n) => ({ ...n })), libBox = h('div', { class: 'stack', 'data-nozzle-lib': p.serial, style: 'gap:8px' });
@@ -76,9 +77,11 @@ export async function mount(ctx, root) {
         field('Owner', f.owner, 'Administers this printer: manages its queue and spools, gets load requests, and is named for prints nobody started here.'),
         field('Pause entities', f.pause, 'Entity ids, comma separated. The hub turns these on to pause printing, for example a smart plug.'),
         field('Electricity price (EUR per kWh)', f.price, 'Used for the cost estimate. Optional.'),
+        h('label', { class: 'row', style: 'gap:8px' }, f.beside, h('span', null, 'Print beside old parts'),
+          h('small', { class: 'muted' }, 'The next queued job moves to a free spot instead of waiting for an empty plate.')),
         h('div', { class: 'row' }, btn('Save printer', async () => {
           const body = { name: f.name.value.trim(), ha_prefix: f.prefix.value.trim(), plate: f.plate.value, nozzles: lib,
-            pause_entities: f.pause.value.split(',').map((x) => x.trim()).filter(Boolean), owner: f.owner.value };
+            pause_entities: f.pause.value.split(',').map((x) => x.trim()).filter(Boolean), owner: f.owner.value, beside_parts: f.beside.checked };
           if (f.price.value !== '') body.electricity_kwh_price = +f.price.value;
           if (await attempt(() => api.savePrinter(p.serial, body), 'Printer saved')) load();
         }, 'primary'), saved && btn('Remove', async () => { if (confirm(`Remove ${p.device_name} from the hub?`) && await attempt(() => api.removePrinter(p.serial), 'Printer removed')) load(); }, 'danger'))));
