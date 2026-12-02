@@ -552,6 +552,9 @@ def job_action(ident, jid, action, body):
     if action == "cancel":
         if not (own or admin):
             raise Err(403, "rule: users may only cancel their own jobs; admins cancel any job")
+        if j["state"] == "sending":  # as the hub: the cancel waits for the send to return
+            j["cancel_requested"] = True
+            return j
         j["state"] = "cancelled"; JOBS.remove(j); HISTORY.insert(0, j); j["finished_at"] = NOW()
     elif action == "reorder":
         if not (own or admin):

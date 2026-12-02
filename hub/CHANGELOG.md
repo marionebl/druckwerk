@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.60.0 (unreleased)
+
+- Queue: Cancel works while the file is sent to the printer. The job shows "Cancelling" until the send ends. If the printer got the file, Druckwerk stops the print at once (during heating or calibration, before anything prints); a refused send ends the job as cancelled. Before, the cancel was refused until the job showed Starting.
+
 ## 3.59.2
 
 - Bridge: a print start no longer hangs when the plugin's cloud MQTT connection dies during the call. Before the call, a daemon whose MQTT socket is closed (CLOSE_WAIT, none ESTABLISHED) is restarted and the bridge waits up to 30 s (`DW_FRESH_WAIT`) for its status. While the call runs, the monitor restarts the daemon after 15 s of a closed MQTT socket; that cuts the call. Other commands still wait.

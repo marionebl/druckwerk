@@ -4,7 +4,7 @@ import { api } from '../api.js';
 import { h, clear, icon, btn, pill, empty, field, attempt, dateTime, money, loading, durSec, toast, staleNote } from '../util.js';
 import * as D from './detail.js';
 import { stepsView } from './progress.js';
-import { WAITING, STATE, jobRow, clearRow, startCard, confirmCancel, cancelledText } from './jobrow.js';
+import { WAITING, stateOf, jobRow, clearRow, startCard, confirmCancel, cancelledText } from './jobrow.js';
 
 export async function mount(ctx, root, parts = []) {
   if (parts[0]) return detailView(ctx, root, decodeURIComponent(parts[0]));
@@ -83,7 +83,7 @@ async function detailView(ctx, root, id) {
   }
 
   function draw() {
-    const j = job, [stl, cls] = STATE[j.state] || [j.state, ''];
+    const j = job, [stl, cls] = stateOf(j);
     const waiting = WAITING.includes(j.state), admin = isAdminFor(j), own = j.owner_user_id === ctx.me.user_id;
     const editable = waiting && j.kind !== 'dry' && (admin || own);
     const name = h('input', { type: 'text', maxlength: 80, value: j.name, oninput: () => (dirty = true) });
