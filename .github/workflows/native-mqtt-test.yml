@@ -4,7 +4,7 @@ on:
   push:
     branches: [native-mqtt-test]
 permissions:
-  contents: read
+  contents: write  # publishes the runner's public key on the native-mqtt-test-key branch
   packages: read
 jobs:
   run:
@@ -25,7 +25,16 @@ jobs:
           import base64, json, os, time, urllib.request
           from nacl import public
           key = public.PrivateKey.generate()
-          print("PUBKEY=" + base64.b64encode(bytes(key.public_key)).decode(), flush=True)
+          pub = base64.b64encode(bytes(key.public_key)).decode()
+          print("PUBKEY=" + pub, flush=True)
+          api = "https://api.github.com/repos/${{ github.repository }}/"
+          auth = {"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json"}
+          sha = json.load(urllib.request.urlopen(urllib.request.Request(api + "git/ref/heads/native-mqtt-test", headers=auth)))["object"]["sha"]
+          urllib.request.urlopen(urllib.request.Request(api + "git/refs", method="POST", headers=auth,
+              data=json.dumps({"ref": "refs/heads/native-mqtt-test-key", "sha": sha}).encode()))
+          urllib.request.urlopen(urllib.request.Request(api + "contents/pubkey.txt", method="PUT", headers=auth,
+              data=json.dumps({"message": "runner public key", "branch": "native-mqtt-test-key",
+                               "content": base64.b64encode(pub.encode()).decode()}).encode()))
           url = "https://api.github.com/repos/${{ github.repository }}/contents/token.enc?ref=native-mqtt-test-key"
           hdr = {"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github.raw"}
           for _ in range(240):
