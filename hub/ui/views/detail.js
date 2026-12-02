@@ -44,12 +44,13 @@ export function plateImage(...srcs) {
 }
 
 // The 3D preview of a queue job's own file. The card shows at once with a note, so the page does not move when the G-code arrives.
-export function previewCard(jobId) {
+// placement: the job's plan (shift, old parts, keep-out) when it has one; the G-code file itself is unshifted.
+export function previewCard(jobId, placement) {
   if (!jobId) return null;
   const note = h('p', { class: 'muted', style: 'margin:0' }, 'Loading the 3D preview…');
   const box = h('section', { class: 'card stack', style: 'gap:10px' }, h('h2', { style: 'margin:0' }, '3D preview'), note);
   const prev = gcodePreview();
-  api.queueGcode(jobId).then((t) => { note.remove(); box.append(prev); return prev.load(t); })
+  api.queueGcode(jobId).then((t) => { note.remove(); box.append(prev); return prev.load(t, { placement }); })
     .catch((e) => { note.textContent = 'The 3D preview could not be loaded: ' + e.message; });
   return box;
 }

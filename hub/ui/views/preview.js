@@ -9,6 +9,35 @@ const color = (f) => (f === TRAVEL ? '#6b7683' : FEATURE[f] || '#dddddd');
 const BG = 0x15181c;
 const HOME = { az: -0.6, el: 0.62 };
 
+// Plate geometry on [x, y] points (bed mm): convex hull, the hull grown by a toolhead radius, and a clip against the bed.
+function convexHull(pts) {
+  const p = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]), cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const half = (list) => { const o = []; for (const q of list) { while (o.length > 1 && cross(o[o.length - 2], o[o.length - 1], q) <= 0) o.pop(); o.push(q); } o.pop(); return o; };
+  return p.length < 3 ? p : [...half(p), ...half([...p].reverse())];
+}
+// Each hull is convex, so the hull of circle samples around its vertices is exactly the grown shape.
+export function growHull(hull, r, n = 24) {
+  const pts = [];
+  for (const [x, y] of hull) for (let i = 0; i < n; i++) pts.push([x + r * Math.cos(2 * Math.PI * i / n), y + r * Math.sin(2 * Math.PI * i / n)]);
+  return convexHull(pts);
+}
+// Sutherland-Hodgman against a convex bed (any winding); the printable area of every supported printer is a rectangle.
+export function clipConvex(poly, bed) {
+  const area = bed.reduce((a, q, i) => a + (bed[(i + 1) % bed.length][0] - q[0]) * (bed[(i + 1) % bed.length][1] + q[1]), 0);
+  const clip = area > 0 ? [...bed].reverse() : bed;  // CCW
+  let out = poly;
+  for (let i = 0; i < clip.length && out.length; i++) {
+    const a = clip[i], b = clip[(i + 1) % clip.length], side = (q) => (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]), inp = out;
+    out = [];
+    inp.forEach((q, k) => {
+      const prev = inp[(k + inp.length - 1) % inp.length], sq = side(q), sp = side(prev);
+      if ((sq >= 0) !== (sp >= 0)) { const t = sp / (sp - sq); out.push([prev[0] + t * (q[0] - prev[0]), prev[1] + t * (q[1] - prev[1])]); }
+      if (sq >= 0) out.push(q);
+    });
+  }
+  return out;
+}
+
 let three = null;
 const loadThree = () => (three ||= import('../vendor/three.module.min.js'));
 
@@ -46,18 +75,26 @@ export function gcodePreview() {
   const explode = h('input', { type: 'range', min: 0, max: 100, value: 0, disabled: true, 'aria-label': 'Explode', oninput: () => { S.explode = +explode.value / 100; sync(); } });
   const explodeNote = h('small', { class: 'muted' }, '');
   const legend = h('div', { class: 'legend' });
+  // The old parts of the plate and their keep-out zone (a job with a placement); one chip hides both, the legend keys one each.
+  const partsBtn = h('button', { type: 'button', class: 'chip', 'aria-pressed': 'true', hidden: true, 'data-plate-parts': '', onclick: () => { const on = !(S.parts && S.keep); S.parts = S.keep = on; sync(); } }, 'Plate parts');
+  const partsKey = h('button', { type: 'button', class: 'key plain-key', 'aria-pressed': 'true', 'data-key': 'parts', onclick: () => { S.parts = !S.parts; sync(); } }, h('i', { class: 'parts' }), 'Parts on the plate');
+  const keepKey = h('button', { type: 'button', class: 'key plain-key', 'aria-pressed': 'true', 'data-key': 'keep', onclick: () => { S.keep = !S.keep; sync(); } }, h('i', { class: 'keep' }), 'Keep-out (toolhead)');
+  const legend2 = h('div', { class: 'legend', hidden: true }, partsKey, keepKey);
+  const tip = h('div', { class: 'tip', hidden: true });
+  viewport.append(tip);
   const node = h('div', { class: 'stack preview3d', style: 'gap:8px' }, viewport,
-    h('div', { class: 'row tools' }, resetBtn, travelBtn, modelBtn, oneBtn), label, range,
-    h('label', { class: 'explode' }, h('small', null, 'Explode'), explode, explodeNote), legend);
+    h('div', { class: 'row tools' }, resetBtn, travelBtn, modelBtn, partsBtn, oneBtn), label, range,
+    h('label', { class: 'explode' }, h('small', null, 'Explode'), explode, explodeNote), legend, legend2);
 
-  const S = { from: 0, to: 0, one: false, travel: false, model: true, explode: 0, off: new Set() };
+  const S = { from: 0, to: 0, one: false, travel: false, model: true, parts: true, keep: true, explode: 0, off: new Set() };
+  let P = null, off = [0, 0], partsGrp = null, keepGrp = null, prisms = [], extra = [];  // placement, its shift, and what it draws
   let T, renderer, scene, camera, world, meshes = [], solids = [], solidData = null, clip = [], R = null, plateC = [0, 0], objC = new Map(), dirty = false, gone = false;
   const view = { az: HOME.az, el: HOME.el, r: 300, tx: 0, ty: 0, tz: 0 };
   let home = { ...view }, ro = null, fit = null, fitted = false;
 
   const dispose = () => {
     gone = true; live = null; ro?.disconnect();
-    for (const m of [...meshes, ...solids]) m.geometry.dispose();
+    for (const m of [...meshes, ...solids, ...extra]) m.geometry.dispose();
     renderer?.dispose(); renderer?.forceContextLoss();
   };
   live = dispose;
@@ -152,8 +189,11 @@ export function gcodePreview() {
     if (clip.length) { clip[0].set(new T.Vector3(0, -1, 0), R.layers[S.to] + 0.001); clip[1].set(new T.Vector3(0, 1, 0), S.from ? -R.layers[S.from - 1] : 1e6); }
     for (const m of solids) {
       const c = m.userData.c; m.visible = S.model;
-      m.position.set(c ? (c[0] - plateC[0]) * scale() : 0, c ? (c[1] - plateC[1]) * scale() : 0, 0);
+      m.position.set(off[0] + (c ? (c[0] - plateC[0]) * scale() : 0), off[1] + (c ? (c[1] - plateC[1]) * scale() : 0), 0);
     }
+    if (partsGrp) { partsGrp.visible = S.parts; keepGrp.visible = S.keep; }
+    partsBtn.setAttribute('aria-pressed', String(S.parts || S.keep));
+    partsKey.setAttribute('aria-pressed', String(S.parts)); keepKey.setAttribute('aria-pressed', String(S.keep));
     explodeNote.textContent = R.objects.length > 1 ? Math.round(S.explode * 100) + ' %' : 'One object on this plate';
     const k = scale();
     for (const m of meshes) {
@@ -161,7 +201,7 @@ export function gcodePreview() {
       m.geometry.setDrawRange(s * 2, (e - s) * 2);
       m.visible = e > s && !S.off.has(g.feature) && (g.feature !== TRAVEL || S.travel);
       const c = objC.get(g.object);
-      m.position.set(c ? (c[0] - plateC[0]) * k : 0, c ? (c[1] - plateC[1]) * k : 0, 0);
+      m.position.set(off[0] + (c ? (c[0] - plateC[0]) * k : 0), off[1] + (c ? (c[1] - plateC[1]) * k : 0), 0);
     }
     for (const b2 of legend.children) b2.setAttribute('aria-pressed', String(!S.off.has(b2.dataset.f)));
     draw();
@@ -179,8 +219,51 @@ export function gcodePreview() {
       const m = new T.Mesh(geo, mat); m.frustumCulled = false; m.renderOrder = 3; m.userData.c = best;
       world.add(m); solids.push(m);
     }
-    scene.add(new T.AmbientLight(0xffffff, 1.6)); const sun = new T.DirectionalLight(0xffffff, 2.2); sun.position.set(1, 2, 1.5); scene.add(sun);
+    lights();
     modelBtn.hidden = false;
+  }
+  let lit = false;
+  function lights() {
+    if (lit) return;
+    lit = true;
+    scene.add(new T.AmbientLight(0xffffff, 1.6)); const sun = new T.DirectionalLight(0xffffff, 2.2); sun.position.set(1, 2, 1.5); scene.add(sun);
+  }
+
+  // Old parts as grey translucent prisms and the toolhead keep-out as a flat band on the bed, both in bed coordinates like the G-code.
+  function addPlacement(plate, left) {
+    lights();
+    partsGrp = new T.Group(); keepGrp = new T.Group();
+    const v2 = (q) => new T.Vector2(q[0], q[1]);
+    const pm = new T.MeshLambertMaterial({ color: 0x9aa5b1, transparent: true, opacity: 0.5, side: T.DoubleSide, depthWrite: false });
+    const em = new T.LineBasicMaterial({ color: 0xc4ccd5 });
+    const km = new T.MeshBasicMaterial({ color: 0xe0873a, transparent: true, opacity: 0.3, side: T.DoubleSide, depthWrite: false });
+    const kl = new T.LineBasicMaterial({ color: 0xe0873a });
+    let bands = 0;
+    for (const l of left) {
+      const geo = new T.ExtrudeGeometry(new T.Shape(l.hull.map(v2)), { depth: Math.max(+l.z || 0, 0.5), bevelEnabled: false });
+      const m = new T.Mesh(geo, pm); m.renderOrder = 3; m.userData.name = l.name || 'Unknown part';
+      const edges = new T.LineSegments(new T.EdgesGeometry(geo), em); edges.renderOrder = 3;
+      partsGrp.add(m, edges); prisms.push(m); extra.push(m, edges);
+      const ring = P.clearance > 0 ? clipConvex(growHull(l.hull, P.clearance), plate) : [];
+      if (ring.length < 3) continue;
+      const band = new T.Mesh(new T.ShapeGeometry(new T.Shape(ring.map(v2))), km); band.position.z = 0.03; band.renderOrder = 0;
+      const line = new T.LineLoop(new T.BufferGeometry().setFromPoints(ring.map((q) => new T.Vector3(q[0], q[1], 0.04))), kl);
+      keepGrp.add(band, line); extra.push(band, line); bands++;
+    }
+    world.add(partsGrp, keepGrp);
+    partsBtn.hidden = false; legend2.hidden = false;
+    node.dataset.leftovers = canvas.dataset.leftovers = String(prisms.length); node.dataset.keepout = canvas.dataset.keepout = String(bands);
+  }
+  const ray = { r: null, v: null };
+  function hover(e) {
+    if (!prisms.length || !S.parts) return;
+    const b = canvas.getBoundingClientRect();
+    ray.r ||= new T.Raycaster(); ray.v ||= new T.Vector2();
+    ray.v.set(((e.clientX - b.left) / b.width) * 2 - 1, -(((e.clientY - b.top) / b.height) * 2 - 1));
+    ray.r.setFromCamera(ray.v, camera);
+    const hit = e.buttons ? null : ray.r.intersectObjects(prisms, false)[0];
+    tip.hidden = !hit;
+    if (hit) { tip.textContent = hit.object.userData.name; tip.style.left = e.clientX - b.left + 'px'; tip.style.top = e.clientY - b.top + 'px'; }
   }
 
   async function build(res, t0) {
@@ -192,9 +275,15 @@ export function gcodePreview() {
     scene = new T.Scene(); camera = new T.PerspectiveCamera(40, 1, 1, 1000);
     world = new T.Group(); world.rotation.x = -Math.PI / 2; scene.add(world); // G-code Z is up, three.js Y is up
 
-    const bb = R.bbox, zmax = Math.max(bb[5], 1);
-    const plate = R.plate || [[bb[0] - 10, bb[1] - 10], [bb[2] + 10, bb[1] - 10], [bb[2] + 10, bb[3] + 10], [bb[0] - 10, bb[3] + 10]];
+    // The G-code file is unshifted; the job prints at (dx, dy), so the paths and the fit follow the placement.
+    const left = (P?.leftovers || []).filter((l) => l.hull?.length >= 3);
+    off = [P?.dx || 0, P?.dy || 0];
+    const bb = R.bbox, zmax = Math.max(bb[5], 1), seen = [[bb[0] + off[0], bb[1] + off[1]], [bb[2] + off[0], bb[3] + off[1]], ...left.flatMap((l) => l.hull)];
+    const sx = seen.map((p) => p[0]), sy = seen.map((p) => p[1]), m0 = [Math.min(...sx), Math.min(...sy)], m1 = [Math.max(...sx), Math.max(...sy)];
+    const own = P?.bed?.length >= 3 ? P.bed : R.plate;
+    const plate = own || [[m0[0] - 10, m0[1] - 10], [m1[0] + 10, m0[1] - 10], [m1[0] + 10, m1[1] + 10], [m0[0] - 10, m1[1] + 10]];
     const px = plate.map((p) => p[0]), py = plate.map((p) => p[1]);
+    const ex = [...px, ...sx], ey = [...py, ...sy];  // the camera sees the plate, the print and the old parts
     plateC = [(Math.min(...px) + Math.max(...px)) / 2, (Math.min(...py) + Math.max(...py)) / 2];
     const shape = new T.Shape(plate.map((p) => new T.Vector2(p[0], p[1])));
     const pm = new T.Mesh(new T.ShapeGeometry(shape), new T.MeshBasicMaterial({ color: 0x232830, depthWrite: false }));
@@ -228,8 +317,10 @@ export function gcodePreview() {
       world.add(m); meshes.push(m);
     }
     for (const o of R.objects) objC.set(o.id, [(o.box[0] + o.box[2]) / 2, (o.box[1] + o.box[3]) / 2]);
+    if (P && (left.length || own)) addPlacement(plate, left);
+    if (P) node.dataset.shift = canvas.dataset.shift = off.join(',');
 
-    fit = { cx: plateC[0], cy: -plateC[1], cz: zmax / 2, rad: Math.hypot(Math.max(...px) - Math.min(...px), Math.max(...py) - Math.min(...py), zmax) / 2 };
+    fit = { cx: (Math.min(...ex) + Math.max(...ex)) / 2, cy: -(Math.min(...ey) + Math.max(...ey)) / 2, cz: zmax / 2, rad: Math.hypot(Math.max(...ex) - Math.min(...ex), Math.max(...ey) - Math.min(...ey), zmax) / 2 };
     resize();
 
     const nL = R.layers.length;
@@ -243,6 +334,7 @@ export function gcodePreview() {
     explode.disabled = R.objects.length < 2;
     if (solidData) addModel();
     controls();
+    canvas.addEventListener('pointermove', hover); canvas.addEventListener('pointerleave', () => { tip.hidden = true; });
     ro = new ResizeObserver(() => { if (!node.isConnected) dispose(); else resize(); });
     ro.observe(viewport);
     place(); sync();
@@ -251,8 +343,10 @@ export function gcodePreview() {
     node.dataset.buildMs = Math.round(performance.now() - t0 - Number(node.dataset.parseMs));
   }
 
-  node.load = async (text) => {
+  // opts.placement: the job's plan, see hub/API.md; the preview draws the toolpaths shifted and the old parts with their keep-out.
+  node.load = async (text, opts = {}) => {
     try {
+      P = opts.placement || null;
       const t0 = performance.now();
       let res = cache.text === text ? cache.result : null;
       if (!res) { res = await parseText(text); cache = { text, result: res }; }
