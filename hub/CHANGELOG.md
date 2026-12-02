@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.58.0
+
+- Bridge: the daemon sets up the Bambu network plugin the way Bambu Studio does. It registers `queue_on_main`, which runs the plugin's deferred work on one dedicated thread of the shim, and it registers all callbacks before `start()`. The daemon logs the return code of `set_queue_on_main` and the first time the plugin uses it.
+- Why: the plugin stops reading its MQTT socket a few minutes after each connect (3.57.2 live logs). The shim never registered `queue_on_main` and registered callbacks after `start()`. This tests whether either difference causes the stall.
+
 ## 3.57.2
 
 - Bridge: the bridge restarts a daemon soon after the cloud broker closed its MQTT connection. Each monitor tick looks at the daemon's own sockets to port 8883. If one is in CLOSE_WAIT and none is ESTABLISHED for 15 s (`DW_MQTT_CLOSED`), the bridge logs a thread dump and restarts the daemon. It waits while a print start or command runs, and it restarts at most once per 60 s, never within 60 s of a start. A /proc read error counts as "not closed". The status and probe restart is unchanged.
