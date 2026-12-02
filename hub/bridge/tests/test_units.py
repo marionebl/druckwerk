@@ -1,4 +1,5 @@
 """Unit tests that import camera.py and server.py in the test process: Live and Daemon.restart need no subprocess."""
+import json
 import os
 import queue
 import signal
@@ -227,6 +228,7 @@ def mqtt_daemon(monkeypatch, busy=0):
     d = server.Daemon.__new__(server.Daemon)
     d.acc, d.proc = SimpleNamespace(id="a1"), SimpleNamespace(pid=42, poll=lambda: None)
     d.busy_lock, d.busy = threading.Lock(), busy
+    d.printing, d.print_cut = 0, False
     d.started, d.last_restart, d.mqtt_since, d.last_mqtt_restart = 0.0, 0.0, None, 0.0
     d.restarts_seen, logs = [], []
     d.restart = lambda: d.restarts_seen.append(1)
@@ -291,3 +293,142 @@ def test_a_missing_proc_never_raises_and_restarts_nothing(tmp_path, monkeypatch)
     d.check_mqtt(1000.0, str(tmp_path))
     d.check_mqtt(1100.0, str(tmp_path))
     assert d.restarts_seen == []
+
+
+class World:
+    """A scripted daemon for post_print: /status, /command and /print answer from here, a restart cuts a /print in flight."""
+
+    def __init__(self, server, monkeypatch, prints=("hang", "ok"), state="IDLE", subtask="", ignore_pushall=False):
+        self.events, self.print_calls, self.restarts, self.uploads = [], 0, 0, []
+        self.script, self.state, self.subtask, self.ignore_pushall = list(prints), state, subtask, ignore_pushall
+        self.stamp, self.gen, self.up_at = 1, 0, 0.0
+        self.in_flight, self.closed = threading.Event(), {}  # closed: pid -> bytes unread on a closed MQTT socket
+        d, self.logs = mqtt_daemon(monkeypatch)
+        self.d = d
+        d.printing, d.print_cut, d.dead, d.status_bad = 0, False, False, {}
+        d.acc = self.acc = SimpleNamespace(id="a1", upload=None, url=lambda p: "http://daemon" + p)
+        self.acc.daemon = d
+        d.restart = self.restart
+        monkeypatch.setattr(server, "call", self.call)
+        monkeypatch.setattr(server, "mqtt_closed", lambda pid, proc="/proc": self.closed.get(pid))
+        monkeypatch.setattr(server, "owner", lambda serial: self.acc)
+        for name, value in (("PRINT_DAEMON_TIMEOUT", 6.0), ("RETRY_WINDOW", 3.0), ("PROBE_WAIT", 2.0), ("FRESH_WAIT", 3.0)):
+            monkeypatch.setattr(server, name, value, raising=False)
+
+    def restart(self):
+        self.events.append("restart")
+        self.restarts += 1
+        self.gen += 1
+        self.up_at = time.time() + 0.3  # the new daemon refuses connections for a moment
+        self.d.proc = SimpleNamespace(pid=43 + self.restarts, poll=lambda: None)
+
+    def call(self, method, url, headers=None, body=None, timeout=15):
+        import server
+        path = url.split("daemon", 1)[1]
+        if time.time() < self.up_at:
+            raise server.Upstream("ConnectionRefusedError", refused=True)
+        if path.startswith("/status/"):
+            self.events.append("status")
+            p = {"sequence_id": str(self.stamp), "t_utc": self.stamp, "gcode_state": self.state, "subtask_name": self.subtask}
+            return 200, json.dumps({"print": p}).encode(), "application/json"
+        if path.startswith("/command/"):
+            self.events.append("pushall")
+            if not self.ignore_pushall:
+                self.stamp += 1
+            return 200, b"{}", "application/json"
+        assert path == "/print", path
+        self.events.append("print")
+        self.print_calls += 1
+        self.uploads.append(dict(self.acc.upload) if self.acc.upload else None)
+        kind, gen = self.script.pop(0), self.gen
+        if kind == "ok":
+            return 200, json.dumps({"result": "sent", "device_id": "S1"}).encode(), "application/json"
+        self.in_flight.set()
+        end = time.time() + timeout
+        while self.gen == gen:
+            if time.time() > end:
+                raise server.Upstream("TimeoutError")
+            time.sleep(0.02)
+        raise server.Upstream("RemoteDisconnected")
+
+    def cut(self, t0=1000.0):
+        """The broker closes MQTT during the /print call: the monitor ticks 10 s and 15 s later."""
+        assert self.in_flight.wait(5)
+        self.closed[self.d.proc.pid] = 3600
+        self.d.check_mqtt(t0)
+        self.d.check_mqtt(t0 + 10)
+        self.cut_early = self.restarts
+        self.d.check_mqtt(t0 + MQTT_CLOSED_S)
+
+    def post(self, with_cut=True):
+        import server
+        sent = []
+        h = SimpleNamespace(send=lambda *a, **k: sent.append(a))
+        body = {"serial": "S1", "filename": "part.gcode.3mf", "file_b64": "eA=="}
+        t = threading.Thread(target=server.post_print, args=(h, None, body))
+        t0 = time.time()
+        t.start()
+        if with_cut:
+            self.cut()
+        t.join(20)
+        assert not t.is_alive()
+        self.took = time.time() - t0
+        return sent
+
+
+MQTT_CLOSED_S = 15.0
+
+
+def world(monkeypatch, **kw):
+    import server
+    return World(server, monkeypatch, **kw)
+
+
+def test_closed_mqtt_before_the_print_restarts_the_daemon_first(monkeypatch):
+    w = world(monkeypatch, prints=("ok",))
+    w.closed[42] = 3600
+    sent = w.post(with_cut=False)
+    assert w.events.index("restart") < w.events.index("print")
+    assert "status" in w.events[w.events.index("restart"):w.events.index("print")]  # it waited for a status of the new daemon
+    assert any("MQTT connection closed" in line and "before a print start" in line for line in w.logs)
+    assert [s[0] for s in sent] == [200] and w.print_calls == 1
+
+
+def test_closed_mqtt_during_the_print_restarts_after_mqtt_closed_not_after_the_print_timeout(monkeypatch):
+    w = world(monkeypatch, prints=("hang", "ok"), state="IDLE")
+    sent = w.post()
+    assert w.cut_early == 0  # 10 s of a closed socket is not enough
+    assert w.restarts == 1 and w.took < 4  # the print timeout is 6 s here, so this was not the timeout
+    assert any("MQTT connection closed during a print start, restarting daemon" in line for line in w.logs)
+    assert sent
+
+
+def test_retry_when_the_printer_status_says_the_job_was_not_taken(monkeypatch):
+    w = world(monkeypatch, prints=("hang", "ok"), state="FINISH", subtask="old_task")
+    sent = w.post()
+    assert w.print_calls == 2 and [s[0] for s in sent] == [200]
+    assert json.loads(sent[0][1])["result"] == "sent"
+    assert "pushall" in w.events[w.events.index("restart"):]  # a fresh full report before the decision
+    assert all(u and u["serial"] == "S1" for u in w.uploads)  # get_print_progress works in both attempts
+    assert w.acc.upload is None
+
+
+def test_no_retry_when_the_printer_is_running_the_job(monkeypatch):
+    w = world(monkeypatch, prints=("hang", "ok"), state="RUNNING", subtask="other")
+    sent = w.post()
+    assert w.print_calls == 1 and [s[0] for s in sent] == [200]
+    assert json.loads(sent[0][1])["result"] == "sent"
+
+
+def test_no_retry_when_the_subtask_name_is_the_project(monkeypatch):
+    w = world(monkeypatch, prints=("hang", "ok"), state="IDLE", subtask="part")
+    sent = w.post()
+    assert w.print_calls == 1 and [s[0] for s in sent] == [200]
+
+
+def test_no_retry_and_504_when_no_fresh_status_arrives(monkeypatch):
+    w = world(monkeypatch, prints=("hang", "ok"), state="FINISH", ignore_pushall=True)
+    sent = w.post()
+    assert w.restarts == 1  # the broken connection was cut
+    assert w.print_calls == 1 and [s[0] for s in sent] == [504]
+    assert "may have started" in sent[0][1]["error"]
