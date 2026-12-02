@@ -137,29 +137,37 @@ diff -ruN -x tests -x target a/Cargo.toml b/Cargo.toml
  cc = "1"
 diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
 --- a/shim/shim.cpp	2026-11-30 18:06:59.477260876 +0000
-+++ b/shim/shim.cpp	2026-12-01 18:30:25.263366292 +0000
-@@ -8,7 +8,10 @@
++++ b/shim/shim.cpp	2026-12-02 09:24:00.944167423 +0000
+@@ -8,7 +8,16 @@
   * The library is loaded at runtime via dlopen — no compile-time linking needed.
   */
  
++#include <atomic>
 +#include <chrono>
++#include <condition_variable>
++#include <deque>
++#include <exception>
++#include <mutex>
++#include <cstdio>
 +#include <cstdlib>
  #include <cstring>
 +#include <thread>
  #include <dlfcn.h>
  #include <functional>
  #include <map>
-@@ -102,6 +105,9 @@
+@@ -102,6 +111,11 @@
  typedef int (*fn_send_message_to_printer)(void*, std::string, std::string, int, int);
  typedef int (*fn_start_subscribe)(void*, std::string);
  typedef int (*fn_start_print)(void*, PrintParams, OnUpdateStatusFn, WasCancelledFn, OnWaitFn);
 +typedef int (*fn_refresh_connection)(void*);
++typedef std::function<void(std::function<void()>)> QueueOnMainFn;
++typedef int (*fn_set_queue_on_main_fn)(void*, QueueOnMainFn);
 +typedef int (*fn_get_camera_url)(void*, std::string, std::function<void(std::string)>);
 +typedef void (*fn_install_device_cert)(void*, std::string, bool);
  
  // ---------------------------------------------------------------------------
  // Resolved function pointers
-@@ -133,6 +139,11 @@
+@@ -133,6 +147,12 @@
  static fn_send_message_to_printer   fp_send_msg_printer = nullptr;
  static fn_start_subscribe           fp_start_sub = nullptr;
  static fn_start_print               fp_start_print = nullptr;
@@ -167,11 +175,71 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
 +// symbol neither breaks the core 24 nor changes their resolved/expected counts.
 +static fn_get_camera_url            fp_get_camera_url = nullptr;
 +static fn_refresh_connection        fp_refresh_connection = nullptr;
++static fn_set_queue_on_main_fn      fp_set_queue_on_main = nullptr;
 +static fn_install_device_cert       fp_install_device_cert = nullptr;
  
  // ---------------------------------------------------------------------------
  // Helper
-@@ -192,6 +203,14 @@
+@@ -156,6 +176,58 @@
+ // extern "C" API for Rust
+ // ---------------------------------------------------------------------------
+ 
++// ---------------------------------------------------------------------------
++// queue_on_main executor
++// ---------------------------------------------------------------------------
++// Studio runs these callbacks later on its UI thread. We run them on one
++// dedicated thread so the plugin's calling thread and our agent thread never
++// execute them inline.
++
++namespace {
++// Leaked on purpose: the detached worker may still wait on them at exit.
++std::mutex& g_q_mu = *new std::mutex;
++std::condition_variable& g_q_cv = *new std::condition_variable;
++std::deque<std::function<void()>>& g_q = *new std::deque<std::function<void()>>;
++bool g_q_started = false;
++std::atomic<long> g_q_ran{0};
++std::atomic<size_t> g_q_tid{0};
++
++void queue_worker() {
++    g_q_tid = std::hash<std::thread::id>()(std::this_thread::get_id());
++    for (;;) {
++        std::function<void()> fn;
++        {
++            std::unique_lock<std::mutex> lk(g_q_mu);
++            g_q_cv.wait(lk, [] { return !g_q.empty(); });
++            fn = std::move(g_q.front());
++            g_q.pop_front();
++        }
++        try {
++            if (fn) fn();
++        } catch (const std::exception& e) {
++            fprintf(stderr, "shim: queue_on_main callback threw: %s\n", e.what());
++        } catch (...) {
++            fprintf(stderr, "shim: queue_on_main callback threw\n");
++        }
++        if (g_q_ran.fetch_add(1) == 0) {
++            fprintf(stderr, "shim: queue_on_main first callback ran\n");
++        }
++    }
++}
++
++void queue_push(std::function<void()> fn) {
++    {
++        std::lock_guard<std::mutex> lk(g_q_mu);
++        if (!g_q_started) {
++            g_q_started = true;
++            std::thread(queue_worker).detach();
++        }
++        g_q.push_back(std::move(fn));
++    }
++    g_q_cv.notify_one();
++}
++}  // namespace
++
+ extern "C" {
+ 
+ int bambu_shim_load(const char* lib_path) {
+@@ -192,6 +264,16 @@
      fp_start_sub       = load_fn<fn_start_subscribe>("bambu_network_start_subscribe");
      fp_start_print     = load_fn<fn_start_print>("bambu_network_start_print");
  
@@ -180,13 +248,15 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
 +        dlsym(g_lib, "bambu_network_get_camera_url"));
 +    fp_refresh_connection = reinterpret_cast<fn_refresh_connection>(
 +        dlsym(g_lib, "bambu_network_refresh_connection"));
++    fp_set_queue_on_main = reinterpret_cast<fn_set_queue_on_main_fn>(
++        dlsym(g_lib, "bambu_network_set_queue_on_main_fn"));
 +    fp_install_device_cert = reinterpret_cast<fn_install_device_cert>(
 +        dlsym(g_lib, "bambu_network_install_device_cert"));
 +
      // All core functions must resolve — fail early rather than segfault later.
      if (!fp_create_agent || !fp_destroy_agent || !fp_change_user ||
          !fp_connect_server || !fp_start || !fp_set_machine ||
-@@ -204,6 +223,28 @@
+@@ -204,6 +286,47 @@
      return 0;
  }
  
@@ -208,6 +278,25 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
 +    return fp_refresh_connection(agent);
 +}
 +
++/// Registers the executor with the plugin. Returns -1 if the symbol is not available.
++int bambu_shim_set_queue_on_main(void* agent) {
++    if (!fp_set_queue_on_main) return -1;
++    return fp_set_queue_on_main(agent, QueueOnMainFn(queue_push));
++}
++
++long bambu_shim_queue_on_main_ran_count() {
++    return g_q_ran.load();
++}
++
++/// Test hook: run cb(ctx) on the executor thread.
++void bambu_shim_test_queue_push(void (*cb)(void*), void* ctx) {
++    queue_push([cb, ctx] { cb(ctx); });
++}
++
++int bambu_shim_has_queue_on_main() {
++    return fp_set_queue_on_main ? 1 : 0;
++}
++
 +int bambu_shim_has_camera_url() {
 +    return fp_get_camera_url ? 1 : 0;
 +}
@@ -215,7 +304,7 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
  int bambu_shim_resolved_count() {
      return g_resolved_count;
  }
-@@ -462,6 +503,10 @@
+@@ -462,6 +585,10 @@
      int         task_record_timelapse;
      int         task_use_ams;
      const char* task_bed_type;
@@ -226,7 +315,7 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
  };
  
  // Print progress callback: (stage, code, msg, ctx)
-@@ -522,11 +567,11 @@
+@@ -522,11 +649,11 @@
      params.task_use_ams          = p->task_use_ams != 0;
      params.task_bed_type         = p->task_bed_type ? p->task_bed_type : "auto";
      params.extra_options         = "";
@@ -242,7 +331,7 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
      params.try_emmc_print         = false;
  
      // Track result
-@@ -551,4 +596,310 @@
+@@ -551,4 +678,310 @@
      return 0;
  }
  
@@ -555,7 +644,7 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
  } // extern "C"
 diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
 --- a/src/agent.rs	2026-11-30 18:06:59.477299007 +0000
-+++ b/src/agent.rs	2026-12-01 20:57:38.876401811 +0000
++++ b/src/agent.rs	2026-12-02 09:19:47.755572125 +0000
 @@ -45,6 +45,33 @@
      pub timelapse: bool,
      #[serde(default = "default_true")]
@@ -590,7 +679,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
  }
  
  fn default_project_name() -> String {
-@@ -237,6 +264,17 @@
+@@ -237,6 +264,23 @@
          } else {
              eprintln!("shim: resolved all {resolved}/{expected} symbols");
          }
@@ -605,10 +694,49 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
 +        } else {
 +            eprintln!("warning: optional symbol bambu_network_refresh_connection NOT found; connection refresh disabled");
 +        }
++
++        if unsafe { ffi::bambu_shim_has_queue_on_main() } != 0 {
++            eprintln!("shim: optional symbol bambu_network_set_queue_on_main_fn resolved");
++        } else {
++            eprintln!("warning: optional symbol bambu_network_set_queue_on_main_fn NOT found");
++        }
  
          // Set SSL cert env vars (same as C++ bridge) — needed for uploads
          if std::env::var("CURL_CA_BUNDLE").is_err() {
-@@ -321,7 +359,7 @@
+@@ -277,18 +321,15 @@
+         let cert_name = CString::new("slicer_base64.cer").expect("literal contains no NUL");
+         let country = CString::new("US").expect("literal contains no NUL");
+ 
++        // Same order as Bambu Studio: all callbacks are set before start().
+         unsafe {
+             ffi::bambu_shim_init_log(self.agent);
+             ffi::bambu_shim_set_config_dir(self.agent, config_dir.as_ptr());
+             ffi::bambu_shim_set_cert_file(self.agent, cert_dir.as_ptr(), cert_name.as_ptr());
+-            ffi::bambu_shim_set_country_code(self.agent, country.as_ptr());
+-            ffi::bambu_shim_start(self.agent);
+         }
+ 
+-        // Set HTTP headers (BambuStudio slicer identity)
+         self.set_http_headers()?;
+ 
+-        // Register callbacks
+         let ctx = &*self.state as *const CallbackState as *mut c_void;
+         unsafe {
+             ffi::bambu_shim_set_on_server_connected_fn(
+@@ -313,6 +354,12 @@
+                 callbacks::on_subscribe_failure,
+                 ctx,
+             );
++
++            let ret = ffi::bambu_shim_set_queue_on_main(self.agent);
++            tracing::info!(ret, "set_queue_on_main");
++
++            ffi::bambu_shim_set_country_code(self.agent, country.as_ptr());
++            ffi::bambu_shim_start(self.agent);
+         }
+ 
+         Ok(())
+@@ -321,7 +368,7 @@
      /// Generate a stable UUID device ID from the machine hostname.
      /// This mimics BambuStudio's slicer_uuid — a persistent identifier
      /// that the cloud API requires for request signing.
@@ -617,7 +745,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          // Use UUID v5 (SHA-1) with the DNS namespace and hostname
          // to produce a deterministic, stable ID per machine.
          let host = hostname::get()
-@@ -503,7 +541,7 @@
+@@ -503,7 +550,7 @@
          Ok(())
      }
  
@@ -626,7 +754,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
      ///
      /// Uses `send_message` (cloud path) matching BambuStudio's
      /// `cloud_publish_json`.  Falls back to `send_message_to_printer`
-@@ -511,20 +549,28 @@
+@@ -511,20 +558,28 @@
      pub fn send_message(&self, device_id: &str, json: &str) -> Result<i32, String> {
          let dev = to_cstring(device_id)?;
          let msg = to_cstring(json)?;
@@ -666,7 +794,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          }
          Ok(ret)
      }
-@@ -551,7 +597,7 @@
+@@ -551,7 +606,7 @@
          let ams_mapping_info = CString::new("").expect("literal contains no NUL");
          let connection_type = CString::new("cloud").expect("literal contains no NUL");
          let print_type = CString::new("from_normal").expect("literal contains no NUL");
@@ -675,7 +803,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
  
          let shim_params = ffi::ShimPrintParams {
              dev_id: dev_id.as_ptr(),
-@@ -570,10 +616,14 @@
+@@ -570,10 +625,14 @@
              task_bed_leveling: if params.bed_leveling { 1 } else { 0 },
              task_flow_cali: if params.flow_cali { 1 } else { 0 },
              task_vibration_cali: if params.vibration_cali { 1 } else { 0 },
@@ -691,7 +819,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          };
  
          let mut result = ffi::ShimPrintResult {
-@@ -652,6 +702,26 @@
+@@ -652,6 +711,26 @@
          &self.state
      }
  
@@ -718,7 +846,29 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
      /// Raw agent pointer for direct FFI calls.
      pub fn agent_ptr(&self) -> *mut c_void {
          self.agent
-@@ -785,6 +855,24 @@
+@@ -685,6 +764,21 @@
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn queue_on_main_runs_callback_on_executor_thread() {
++        extern "C" fn cb(ctx: *mut c_void) {
++            let tx = unsafe { &*(ctx as *const std::sync::mpsc::Sender<std::thread::ThreadId>) };
++            let _ = tx.send(std::thread::current().id());
++        }
++        let (tx, rx) = std::sync::mpsc::channel::<std::thread::ThreadId>();
++        unsafe { ffi::bambu_shim_test_queue_push(cb, &tx as *const _ as *mut c_void) };
++        let tid = rx
++            .recv_timeout(std::time::Duration::from_secs(5))
++            .expect("callback did not run");
++        assert_ne!(tid, std::thread::current().id());
++        assert!(unsafe { ffi::bambu_shim_queue_on_main_ran_count() } >= 1);
++    }
++
+     use super::*;
+ 
+     #[test]
+@@ -785,6 +879,24 @@
      }
  
      #[test]
@@ -743,7 +893,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
      fn print_request_deserialize_full() {
          let json = r#"{
              "device_id": "DEV1",
-@@ -822,6 +910,12 @@
+@@ -822,6 +934,12 @@
              vibration_cali: true,
              timelapse: false,
              use_ams: true,
@@ -756,7 +906,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          };
          let json = serde_json::to_string(&req).unwrap();
          let req2: PrintRequest = serde_json::from_str(&json).unwrap();
-@@ -867,6 +961,13 @@
+@@ -867,6 +985,13 @@
      }
  
      #[test]
@@ -2333,7 +2483,7 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +}
 diff -ruN -x tests -x target a/src/ffi.rs b/src/ffi.rs
 --- a/src/ffi.rs	2026-11-30 18:06:59.477457725 +0000
-+++ b/src/ffi.rs	2026-12-01 18:30:25.266357988 +0000
++++ b/src/ffi.rs	2026-12-02 09:24:17.738632632 +0000
 @@ -28,6 +28,10 @@
      pub task_record_timelapse: c_int,
      pub task_use_ams: c_int,
@@ -2345,7 +2495,7 @@ diff -ruN -x tests -x target a/src/ffi.rs b/src/ffi.rs
  }
  
  #[repr(C)]
-@@ -49,7 +53,67 @@
+@@ -49,7 +53,73 @@
  pub type OnHttpErrorFn = extern "C" fn(code: c_uint, body: *const c_char, ctx: *mut c_void);
  pub type OnSubscribeFailureFn = extern "C" fn(topic: *const c_char, ctx: *mut c_void);
  
@@ -2378,6 +2528,12 @@ diff -ruN -x tests -x target a/src/ffi.rs b/src/ffi.rs
 +    // Camera (optional symbol, see bambu_shim_has_camera_url)
 +    pub fn bambu_shim_has_camera_url() -> c_int;
 +    pub fn bambu_shim_has_refresh_connection() -> c_int;
++    pub fn bambu_shim_has_queue_on_main() -> c_int;
++    pub fn bambu_shim_set_queue_on_main(agent: *mut c_void) -> c_int;
++    #[allow(dead_code)]
++    pub fn bambu_shim_queue_on_main_ran_count() -> std::os::raw::c_long;
++    #[allow(dead_code)]
++    pub fn bambu_shim_test_queue_push(cb: extern "C" fn(*mut c_void), ctx: *mut c_void);
 +    pub fn bambu_shim_refresh_connection(agent: *mut c_void) -> c_int;
 +    pub fn bambu_shim_install_device_cert(agent: *mut c_void, dev_id: *const c_char, lan_only: c_int) -> c_int;
 +    pub fn shim_get_camera_url(
