@@ -270,9 +270,12 @@ class Bound:
 
         def visible(j):
             return any(s in seen for s in self.a.serials_of(j))
-        return {"jobs": [j for j in snap["jobs"] if visible(j)],
-                "history": [j for j in snap["history"] if visible(j)],
-                "printers": [p for p in snap["printers"] if p["serial"] in seen]}
+        out = {"jobs": [j for j in snap["jobs"] if visible(j)],
+               "history": [j for j in snap["history"] if visible(j)],
+               "printers": [p for p in snap["printers"] if p["serial"] in seen]}
+        if "plates" in snap:
+            out["plates"] = {s: v for s, v in snap["plates"].items() if s in seen}
+        return out
 
     # Grants are managed by HA admins only; owners do not delegate, to keep the model small.
     def _need_ha_admin(self):

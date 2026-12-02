@@ -48,6 +48,30 @@ const askedBy = (j) => (j.requests || []).map((r) => r.user_name + (r.note ? ': 
 const AUTO_HINT = 'Start by itself when the printer is free; a print starts only after a camera check finds the plate empty.';
 const unitName = (d) => (d.ams_id < 128 ? 'AMS ' + (d.ams_id + 1) : 'AMS HT');
 
+// The old parts a job prints beside, from the placement the hub froze or planned. [] without placement.
+const leftoversOf = (j) => (j.placement?.status === 'ready' ? j.placement.leftovers || [] : []);
+const partNames = (left) => [...new Set(left.map((l) => l.name || 'unknown part'))].join(', ');
+// One short line under the title; '' when the placement says nothing the row needs. y = 0 is the front edge.
+export function placementText(j) {
+  const p = j.placement;
+  if (!p) return '';
+  const waiting = WAITING.includes(j.state);
+  if (p.status === 'measuring') return waiting ? 'Measuring the footprint…' : '';
+  if (p.status === 'clear_first') return waiting ? 'Starts after the plate is cleared' : '';
+  const left = leftoversOf(j);
+  if (!left.length) return '';
+  const dx = Math.round(p.dx || 0), dy = Math.round(p.dy || 0);
+  const moved = [dx && `${Math.abs(dx)} mm ${dx > 0 ? 'right' : 'left'}`, dy && `${Math.abs(dy)} mm ${dy > 0 ? 'back' : 'front'}`].filter(Boolean);
+  return `Prints beside ${left.length} part${left.length > 1 ? 's' : ''} of ${partNames(left)}${moved.length ? '; moved ' + moved.join(', ') : ''}`;
+}
+// The "plate is clear" checkbox text of a manual start: with old parts on the plate, only those may stay.
+export function plateSure(j, plain) {
+  const left = leftoversOf(j);
+  return left.length
+    ? ['Only the listed old parts are on the plate', `Old parts that may stay: ${partNames(left)}. Everything else is removed and the right filament is loaded.`]
+    : ['Plate is clear', plain];
+}
+
 // Local time, with the weekday (or the date, past a week) when it is not today.
 function when(sec, now) {
   const d = toDate(sec);
@@ -122,11 +146,13 @@ export function autoToggle(j, refresh) {
 // The lines under the title that say when and whether a waiting job starts. o: { ctx, printers, refresh }
 export function startLines(j, o) {
   const e = env(o.ctx, o.printers), waiting = j.state === 'queued';
-  const ex = expectedText(j);
+  const ex = expectedText(j), place = placementText(j);
   const waitsInLine = j.auto_start && !j.auto_hold && j.expected_start != null && j.expected_start * 1000 <= Date.now() + 60000;
   return {
     lines: [
       ex && h('small', { class: 'expected', 'data-expected': '' }, ex),
+      // One line that never wraps, so a row keeps its height when measuring turns into ready.
+      place && h('small', { class: 'placement', 'data-placement': j.placement.status, title: place }, place),
       waiting && j.auto_hold && h('small', { class: 'auto-hold', 'data-auto-hold': '' }, j.auto_recheck_at
         ? `Next plate check ${when(j.auto_recheck_at, Date.now())}. ${j.auto_hold}` : `Auto-start stopped: ${j.auto_hold}`),
       waiting && j.auto_start && !j.auto_hold && j.auto_wait && !waitsInLine && h('small', { class: 'auto-wait', 'data-auto-wait': '' }, `Auto-start waits: ${j.auto_wait}`),
@@ -135,6 +161,28 @@ export function startLines(j, o) {
     toggle: waiting && e.isAdminFor(j) ? autoToggle(j, o.refresh) : null,
     tag: waiting && !e.isAdminFor(j) && j.auto_start ? h('span', { class: 'auto-tag', title: AUTO_HINT, 'data-auto-tag': '' }, 'Auto-start') : null,
   };
+}
+
+// A computed queue row, not a job: the plate must be emptied before `j` can start. o: { ctx, printers, jobs, plates (snapshot), refresh, group, idx }
+// It shows while the plate has parts or an unknown state, or when earlier waiting or running jobs of the plan will leave parts.
+// The row keeps both lines and the button slot in every state, so it never changes height.
+export function clearRow(j, o) {
+  if (j.state !== 'queued' || j.placement?.status !== 'clear_first') return null;
+  const e = env(o.ctx, o.printers), snap = o.plates || {};
+  const serials = j.target === 'any' ? Object.keys(e.models).filter((s) => e.models[s] === j.model) : [j.target];
+  const dirty = serials.filter((s) => snap[s] && snap[s].state !== 'empty');
+  const earlier = o.idx > 0 || (o.jobs || []).some((x) => STARTED.includes(x.state) && serials.includes(x.printer || x.target));
+  if (!dirty.length && !earlier) return null;
+  const what = (s) => (snap[s].state === 'parts' && snap[s].parts?.length ? partNames(snap[s].parts) : 'unknown parts');
+  const text = dirty.length ? dirty.map((s) => `${e.label(s)}: take off ${what(s)}`).join('; ')
+    : `${e.label(j.target)}: parts of the jobs before this one will be on the plate`;
+  const admin = e.isAdminFor(j);
+  const clear = (s, name) => btn(name, async () => { if (await attempt(() => api.clearPlate(s), 'Plate marked clear')) o.refresh(); }, 'sm primary', { 'data-clear-plate': s });
+  const buttons = !admin ? [] : dirty.length ? dirty.map((s) => clear(s, dirty.length > 1 ? `Plate is clear: ${e.label(s)}` : 'Plate is clear'))
+    : [clear(serials[0], 'Plate is clear')];
+  if (admin && !dirty.length) { const b = buttons[0]; b.style.visibility = 'hidden'; b.disabled = true; b.tabIndex = -1; b.setAttribute('aria-hidden', 'true'); }
+  return h('div', { class: 'clearrow', 'data-clear-row': j.id, role: 'status' },
+    h('div', { class: 'main' }, h('b', null, 'Clear the plate'), h('small', { title: text }, text)), buttons.length ? h('div', { class: 'acts' }, buttons) : null);
 }
 
 export function startDialog(ctx, j, o) {
@@ -153,6 +201,7 @@ export function startDialog(ctx, j, o) {
     const sure = h('input', { type: 'checkbox' });
     const sel = h('select', null, candidates.map(([s, n]) => h('option', { value: s }, n)));
     const steps = h('div');  // the steps of the start while the request runs
+    const sureText = plateSure(j, 'The last print is removed and the right filament is loaded.');
     const sync = () => (go.disabled = !sure.checked || !pick.ok());
     const pick = platePicker(j.bed, e.plates[sel.value], sync);
     const go = btn('Start print', async () => {
@@ -168,7 +217,7 @@ export function startDialog(ctx, j, o) {
       j.target === 'any' && field('Printer', sel),
       j.target !== 'any' && h('p', { style: 'margin:0' }, 'Printer: ', h('b', null, e.label(j.target)), h('span', { hidden: true }, sel)),
       field('Plate in the printer', pick.sel), pick.line,
-      h('label', { class: 'check' }, sure, h('span', null, h('b', null, 'Plate is clear'), h('br'), h('small', null, 'The last print is removed and the right filament is loaded.'))), go, steps);
+      h('label', { class: 'check', 'data-plate-sure': '' }, sure, h('span', null, h('b', null, sureText[0]), h('br'), h('small', null, sureText[1]))), go, steps);
   });
 }
 

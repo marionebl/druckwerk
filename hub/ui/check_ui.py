@@ -1359,6 +1359,98 @@ def check_plate_match(page, base, ident, go):
         setplate("High Temp Plate")
 
 
+JOB_PHONE, JOB_VASE, JOB_DRAWER = "a00000000003", "a00000000007", "a00000000006"
+BESIDE = "Prints beside 2 parts of Benchy for the shelf, Cable clip set (desk); moved 40 mm right, 25 mm back"
+
+
+def check_plates(page, base, ident, go):
+    """The plate sequence: a Clear the plate row before a job that needs an empty plate, the placement line of a job beside old parts,
+    the confirm text of a manual start, and the 3D preview with the old parts and the keep-out zone. Rows keep their height."""
+    admin = ident == "admin"
+    reset = lambda q="": page.evaluate("q => fetch('api/_mock/plan' + q).then((r) => r.ok)", q)
+    heights = lambda: page.evaluate("() => Object.fromEntries([...document.querySelectorAll('.job[data-id], .clearrow')].map((e) => [e.dataset.id || 'clear-' + e.dataset.clearRow, Math.round(e.getBoundingClientRect().height * 10) / 10]))")
+    try:
+        reset()
+        fresh(page, f"{base}/?as={ident}#/queue")
+        page.wait_for_selector(".job[data-id]", timeout=8000)
+        rows = page.locator(f".clearrow[data-clear-row='{JOB_DRAWER}']")
+        rows.wait_for(timeout=5000)
+        text = rows.text_content()
+        assert "Clear the plate" in text and "Office P1S: take off Hook wall large" in text, text
+        phone = page.locator(f".clearrow[data-clear-row='{JOB_PHONE}']")
+        assert "Workshop H2S: take off Benchy for the shelf, Cable clip set (desk)" in phone.text_content(), phone.text_content()
+        assert page.locator(f".job[data-id='{JOB_CLIPS}'] [data-placement=ready]").text_content() == BESIDE
+        assert page.locator(f".job[data-id='{JOB_VASE}'] [data-placement=measuring]").text_content() == "Measuring the footprint…"
+        assert page.locator(f".job[data-id='{JOB_CLIPS}']").evaluate("e => e.previousElementSibling?.classList.contains('clearrow')") is False
+        assert page.locator(f".job[data-id='{JOB_DRAWER}']").evaluate("e => e.previousElementSibling.classList.contains('clearrow')"), "the row sits right before its job"
+        if not admin:
+            assert page.locator(".clearrow button").count() == 0, "a user cannot mark a plate clear"
+            return
+        before = heights()
+        assert rows.get_by_role("button", name="Plate is clear").is_visible()
+        # the snapshot changes (the footprint is measured): the same row grows no taller, and the rows below stay where they are
+        page.evaluate("fetch('api/_mock/plan?measured=1')")
+        page.wait_for_selector(f".job[data-id='{JOB_VASE}'] [data-placement=ready]", timeout=12000)
+        after = heights()
+        assert after == before, f"rows changed height when a placement changed: {before} -> {after}"
+        # the button: the plate of the P1S is marked clear and its row goes; the job after the first one keeps its row, without the button
+        rows.get_by_role("button", name="Plate is clear").click()
+        rows.wait_for(state="detached", timeout=5000)
+        assert page.evaluate("fetch('api/queue').then((r) => r.json()).then((q) => q.plates['FAKE-P1S-0002'].state)") == "empty"
+        page.locator(f".clearrow[data-clear-row='{JOB_PHONE}'] button").click()
+        page.wait_for_function("id => !document.querySelector(`.clearrow[data-clear-row='${id}'] button`)?.checkVisibility({ visibilityProperty: true })", arg=JOB_PHONE, timeout=5000)
+        assert "parts of the jobs before this one" in phone.text_content(), phone.text_content()
+        assert abs(heights()[f"clear-{JOB_PHONE}"] - before[f"clear-{JOB_PHONE}"]) < 0.5, "the row changes height when its plate is cleared"
+        # manual start: with old parts on the plate, only those may stay
+        reset()
+        fresh(page, f"{base}/?as={ident}#/queue")
+        page.wait_for_selector(".job[data-id]")
+        page.locator(f".job[data-id='{JOB_CLIPS}']").get_by_role("button", name="Start", exact=True).click()
+        page.wait_for_selector("dialog[open] [data-plate-sure]")
+        assert "Only the listed old parts are on the plate" in page.locator("dialog [data-plate-sure]").text_content()
+        assert "Benchy for the shelf, Cable clip set (desk)" in page.locator("dialog [data-plate-sure]").text_content()
+        page.keyboard.press("Escape")
+        page.locator(f".job[data-id='{JOB_PHONE}']").get_by_role("button", name="Start", exact=True).click()
+        page.wait_for_selector("dialog[open] [data-plate-sure]")
+        assert "Plate is clear" in page.locator("dialog [data-plate-sure]").text_content()
+        page.keyboard.press("Escape")
+        # the printer page lists the same row
+        fresh(page, f"{base}/?as={ident}#/printers/FAKE-P1S-0002")
+        page.wait_for_selector(".clearrow", timeout=8000)
+        # the shape helpers of the 3D view: the grown hull of a square, clipped to the bed
+        area = page.evaluate("""async () => {
+          const m = await import(new URL('views/preview.js', document.baseURI).href), poly = (p) => Math.abs(p.reduce((a, q, i) => a + q[0] * p[(i + 1) % p.length][1] - p[(i + 1) % p.length][0] * q[1], 0)) / 2;
+          const sq = [[0, 0], [10, 0], [10, 10], [0, 10]], g = m.growHull(sq, 5), bed = [[0, 0], [256, 0], [256, 256], [0, 256]];
+          return [poly(g), poly(m.clipConvex(g, bed)), poly(m.clipConvex(g, [[-50, -50], [60, -50], [60, 60], [-50, 60]]))];
+        }""")
+        # grown square: 10x10 + four 10x5 strips + a full circle of r 5; at the bed corner only the strips and the corner quarter stay
+        assert abs(area[0] - (100 + 200 + 3.14159 * 25)) < 3 and abs(area[1] - (100 + 100 + 3.14159 * 25 / 4)) < 3 and abs(area[2] - area[0]) < 0.01, area
+        # the 3D preview of the job that prints beside two old parts
+        reset()
+        fresh(page, f"{base}/?as={ident}#/queue/{JOB_CLIPS}")
+        page.wait_for_selector('.preview3d[data-ready="1"]', timeout=15000)
+        v = page.locator(".preview3d")
+        assert v.get_attribute("data-leftovers") == "2" and v.get_attribute("data-keepout") == "2" and v.get_attribute("data-shift") == "40,25", (v.get_attribute("data-leftovers"), v.get_attribute("data-keepout"), v.get_attribute("data-shift"))
+        assert page.locator(".preview3d .legend .key", has_text="Parts on the plate").count() == 1 and page.locator(".preview3d .legend .key", has_text="Keep-out (toolhead)").count() == 1
+        page.locator("canvas.view3d").scroll_into_view_if_needed()
+        page.wait_for_timeout(300)
+        shown = page.evaluate(PIXELS)
+        page.get_by_role("button", name="Plate parts").click()
+        page.wait_for_timeout(300)
+        hidden = page.evaluate(PIXELS)
+        assert hidden["sum"] != shown["sum"] and hidden["lit"] < shown["lit"], f"the Plate parts chip changes nothing: {shown} vs {hidden}"
+        page.get_by_role("button", name="Plate parts").click()
+        page.locator(".preview3d .legend .key", has_text="Keep-out").click()
+        page.wait_for_timeout(300)
+        assert page.evaluate(PIXELS)["sum"] not in (shown["sum"], hidden["sum"]), "the keep-out key hides only the keep-out zone"
+        # the frozen placement of a finished print
+        fresh(page, f"{base}/?as={ident}#/history/{TASK_CLIPS}")
+        page.wait_for_selector('.preview3d[data-ready="1"]', timeout=15000)
+        assert page.locator(".preview3d").get_attribute("data-leftovers") == "1", "history: the old part of the frozen placement"
+    finally:
+        reset()
+
+
 def check_plate_detect(page, base, ident, go):
     """Detect asks the camera for the plate: the select shows the answer and the line keeps its height."""
     if ident != "admin":
@@ -1447,6 +1539,9 @@ def walk(page, ident, base, shot, inject):
     if ONLY == "offline":
         check_back_online(page, base, ident)
         return
+    if ONLY == "plates":
+        check_plates(page, base, ident, go)
+        return
     if ONLY in P9:
         P9[ONLY](page, base, ident, go)
         return
@@ -1479,6 +1574,9 @@ def walk(page, ident, base, shot, inject):
         check_live_video(page, go, shot)
     go("#/queue", ".job")
     shot("queue")
+    if MOCKED:
+        check_plates(page, base, ident, go)
+        go("#/queue", ".job")
     if MOCKED:
         check_deep_links(page, base, ident, go)
         check_history_list(page, base, ident, go, shot)
@@ -1558,7 +1656,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shots")
     ap.add_argument("--scale", type=float, default=1, help="deviceScaleFactor of the screenshots")
-    ap.add_argument("--only", choices=["cache", "reslice", "panel", "download", "preview", "printerhistory", "offline", "light", *P9], help="run one check only")
+    ap.add_argument("--only", choices=["cache", "reslice", "panel", "download", "preview", "printerhistory", "offline", "light", "plates", *P9], help="run one check only")
     ap.add_argument("--port", type=int, default=18099, help="port of the mock server")
     ap.add_argument("--inject-absolute", action="store_true")
     ap.add_argument("--base-url")

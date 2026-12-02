@@ -449,3 +449,13 @@ dialog.paint > header { padding: 12px 16px; display: grid; gap: 2px; }
 .rjob .acts { grid-column: 1 / -1; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .rupd { min-height: 1.45em; }
 .rupd.late { color: var(--warn); }
+
+/* Placement of a job beside old parts; the computed "Clear the plate" row of the queue. */
+.job .placement { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.clearrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px dashed color-mix(in srgb, var(--warn) 50%, transparent); border-radius: var(--radius); background: var(--warn-soft); }
+.clearrow .main { min-width: 0; display: grid; gap: 2px; }
+.clearrow .main small { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clearrow .acts { display: flex; gap: 6px; flex: none; }
+.preview3d .viewport .tip { position: absolute; z-index: 2; pointer-events: none; padding: 2px 8px; border-radius: 6px; font-size: 12px; background: rgba(21, 24, 28, .88); color: #eceef1; border: 1px solid #3a424c; white-space: nowrap; transform: translate(10px, -130%); }
+.legend .key.plain-key i.parts { background: #9aa5b1; }
+.legend .key.plain-key i.keep { background: #e0873a; }

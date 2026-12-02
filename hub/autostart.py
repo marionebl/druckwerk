@@ -15,7 +15,7 @@ import zipfile
 
 import filament
 import files
-from queue_engine import START_STATUS_AGE, STARTABLE
+from queue_engine import START_STATUS_AGE, STARTABLE, QueueError
 
 IMAGE_KEEP = 20  # plate check frames kept per printer
 FRAME_TIMEOUT = 120  # minting plus the first keyframe can take a minute
@@ -51,6 +51,32 @@ STRUCTURE = {
                      "selector": {"text": {}}},
     "reason": {"description": "one short sentence on what you see on the plate", "required": True, "selector": {"text": {}}},
 }
+# Asked instead of the plain structure when parts of earlier prints stay on the plate on purpose.
+BARE = {"description": "yes: the plate is completely free, the listed parts too. no: any listed part is still there",
+        "required": True, "selector": {"select": {"options": ["yes", "no"]}}}
+
+
+def leftover_prompt(parts, bed):
+    """PROMPT plus the parts that stay on purpose, each by position in words and mm. x = 0 is the plate's left edge,
+    y = 0 its front edge, seen from the printer front."""
+    xs, ys = [p[0] for p in bed], [p[1] for p in bed]
+    x0, y0, w, d = min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)
+    jobs = {}  # one entry per earlier print: its objects stand close together
+    for part in parts:
+        jobs.setdefault(part.get("job_id"), []).append(part)
+    lines = []
+    for k, group in enumerate(jobs.values(), 1):
+        hx, hy = [p[0] for g in group for p in g["hull"]], [p[1] for g in group for p in g["hull"]]
+        cx, cy = (min(hx) + max(hx)) / 2 - x0, (min(hy) + max(hy)) / 2 - y0
+        side = "left" if cx < w / 3 else "right" if cx > 2 * w / 3 else "middle"
+        depth = "front" if cy < d / 3 else "back" if cy > 2 * d / 3 else "middle"
+        where = "in the middle" if side == depth == "middle" else "at the " + " ".join(w for w in (depth, side) if w != "middle")
+        lines.append("%d. %s: %s, centre %d mm from the left edge and %d mm from the front edge, %d mm wide, %d mm deep, %d mm tall"
+                     % (k, group[0]["name"], where, cx, cy, max(hx) - min(hx), max(hy) - min(hy), max(g["z"] for g in group)))
+    return (PROMPT + " Parts of earlier prints stay on the plate on purpose; do not count them as objects. The plate is %d mm wide "
+            "(x) and %d mm deep (y); x = 0 is the left edge and y = 0 the front edge, seen from the printer front. The parts: "
+            "%s. Answer empty when nothing else of print size is on the plate. Set bare to yes only when the plate is completely "
+            "free, these parts included." % (w, d, "; ".join(lines)))
 
 
 def log(msg):
@@ -124,11 +150,22 @@ class AutoStart:
             return
         check = None
         if job.get("kind") != "dry":
-            check = self.plate_check(serial)
+            plates = self.app.plates
+            ahead = plates.behind(job, q.jobs, serial)
+            place = plates.preview(serial, job, ahead)
+            parts = place["leftovers"] if place["status"] == "ready" else []
+            check = self.plate_check(serial, parts, place["bed"])
             self.apply_plate(serial, check)
             if check["result"] != "empty":
                 return self.hold(serial, job, "Plate check: %s: %s" % (check["result"].replace("_", " "), check["reason"]), check,
                                  recheck_at=self.app.clock() + RECHECK_EVERY)
+            if not parts or check.get("bare"):  # an empty plate is empty, whatever was planned
+                try:
+                    self.app.plate_is_empty(serial, "the plate check found it empty")
+                except QueueError:
+                    return
+                if parts and plates.preview(serial, job, ahead)["status"] == "clear_first":
+                    return
             why = self.unmet(serial, job)  # the check takes up to two minutes; the printer may have changed meanwhile
             self.set_wait(job_id, why)
             if why:
@@ -171,6 +208,8 @@ class AutoStart:
         need, have = job.get("nozzle"), q.get_nozzle(serial)
         if need and have and float(need) != float(have):
             return "the job needs a %s mm nozzle; the printer has %s mm" % (need, have)
+        if app.plates.waiting_for_layout(serial, job):
+            return "Druckwerk is still measuring the job's footprint"
         want, plate = q.get_bed(job), (app.registry.get(serial) or {}).get("plate_type")
         if want and not plate:
             return "the build plate of the printer is not set"
@@ -211,8 +250,9 @@ class AutoStart:
                 q._save()
 
     # -- plate check --
-    def plate_check(self, serial):
-        """{result: empty|not_empty|unsure|error, reason, at, image, plate_type, plate_confidence, plate_reason}; image is the frame's media source id."""
+    def plate_check(self, serial, parts=None, bed=None):
+        """{result: empty|not_empty|unsure|error, reason, at, image, plate_type, plate_confidence, plate_reason, bare}; image is the frame's media source id.
+        parts (with the bed outline): parts of earlier prints that stay on the plate; "empty" then means nothing else is there."""
         at = self.app.clock()
         try:
             try:  # a dark chamber gives "unsure"; the light is on during a print anyway
@@ -233,14 +273,15 @@ class AutoStart:
             if not entity:
                 return {"result": "error", "reason": "Home Assistant has no AI task entity", "at": at, "image": image}
             answer = self.app.ha.call_service("ai_task", "generate_data", {
-                "entity_id": entity, "task_name": "Druckwerk plate check", "instructions": PROMPT, "structure": STRUCTURE,
+                "entity_id": entity, "task_name": "Druckwerk plate check", "instructions": leftover_prompt(parts, bed) if parts else PROMPT,
+                "structure": dict(STRUCTURE, bare=BARE) if parts else STRUCTURE,
                 "attachments": [{"media_content_id": image, "media_content_type": "image/jpeg"}]}, response=True)
             data = ((answer or {}).get("service_response") or {}).get("data") or {}
             result = data.get("plate") if data.get("plate") in ("empty", "not_empty", "unsure") else "unsure"
             conf = data.get("plate_confidence") if data.get("plate_confidence") in ("high", "medium", "low") else "low"
             return {"result": result, "reason": str(data.get("reason") or "no reason given")[:300], "at": at, "image": image,
                     "plate_type": PLATE_TYPES.get(data.get("plate_type")), "plate_confidence": conf,
-                    "plate_reason": str(data.get("plate_reason") or "no reason given")[:300]}
+                    "plate_reason": str(data.get("plate_reason") or "no reason given")[:300], "bare": data.get("bare") == "yes"}
         except Exception as e:  # noqa: BLE001 - no answer is not an empty plate
             return {"result": "error", "reason": str(e) or e.__class__.__name__, "at": at, "image": None}
 

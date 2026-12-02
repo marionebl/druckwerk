@@ -6,7 +6,7 @@ import { statusPill, isPrinting, hmsBanners, amsBlock, temps, timeLeft, finishAt
 import { stepsView, watchStart } from './progress.js';
 import { gcodePreview } from './preview.js';
 import { entry } from './history.js';
-import { jobRow, startLines, platePicker, PLATES } from './jobrow.js';
+import { jobRow, clearRow, plateSure, startLines, platePicker, PLATES } from './jobrow.js';
 
 export async function mount(ctx, root, [serial]) {
   if (!ctx.me.setup_done && !ctx.isAdmin()) {
@@ -297,13 +297,13 @@ async function detail(ctx, root, serial) {
     p = ps.find((x) => x.serial === serial);
     if (!p) { clear(body, empty('This printer was not found, or you have no access to it.')); return; }
     model.sync(p, hist);
-    const sig = JSON.stringify([p, queue.jobs, ps.map((x) => [x.serial, x.name, x.model, x.nozzle?.diameter])]);
+    const sig = JSON.stringify([p, queue.jobs, queue.plates, ps.map((x) => [x.serial, x.name, x.model, x.nozzle?.diameter])]);
     if (sig === last) return;
     last = sig;
     if (p.camera_url !== camUrl || p.online !== camOnline || !p.online) { camUrl = p.camera_url; camOnline = p.online; clear(camHost, camera(p, true)); }
     const mine = queue.jobs.filter((j) => j.printer === serial || j.target === serial || (j.target === 'any' && j.model === p.model));
     const typing = document.activeElement?.dataset?.focus;  // the redraw replaces the input the person is typing in
-    draw(ctx, body, { camHost, model: model.box, recent }, p, mine, () => { last = ''; poll(); }, ps, queue.jobs);
+    draw(ctx, body, { camHost, model: model.box, recent }, p, mine, () => { last = ''; poll(); }, ps, queue.jobs, queue.plates);
     if (typing) body.querySelector(`[data-focus="${typing}"]`)?.focus();
     if (p.light != null) showLight(p.serial, lightOn(p));  // the camera's switch is drawn once, with the camera
   };
@@ -337,7 +337,7 @@ function currentModel() {
         const prev = gcodePreview();
         prev.dataset.task = run.id;
         msg.replaceWith(h('a', { href: '#/history/' + encodeURIComponent(run.id) }, run.job?.name || run.title || 'This print'), prev);
-        return prev.load(text);
+        return prev.load(text, { placement: run.job?.placement });
       }).catch(() => { if (shown === key) msg.textContent = 'No file is stored for this print, so there is no 3D view.'; });
     },
   };
@@ -429,6 +429,7 @@ function startNext(ctx, p, mine, refresh, printers) {
       }, 'primary', { disabled: isPrinting(p) }));
   }
   const sure = h('input', { type: 'checkbox', id: 'plate-clear', checked: plateOk.has(p.serial) });
+  const sureText = plateSure(next, 'I removed the last print and the right filament is loaded.');
   const steps = h('div');  // the steps of the start while the request runs
   const ready = () => sure.checked && pick.ok() && !isPrinting(p);
   const pick = platePicker(next.bed, p.plate || plateChosen.get(p.serial), () => { plateChosen.set(p.serial, pick.sel.value); go.disabled = !ready(); });
@@ -447,7 +448,7 @@ function startNext(ctx, p, mine, refresh, printers) {
     h('p', { class: 'muted', style: 'margin-top:0' }, `Next in line: ${next.name || next.source} (${next.owner_name})`), when,
     h('div', { class: 'form' },
       field('Plate in the printer', pick.sel), pick.line,
-      h('label', { class: 'check' }, sure, h('span', null, h('b', null, 'Plate is clear'), h('br'), h('small', null, 'I removed the last print and the right filament is loaded.'))),
+      h('label', { class: 'check', 'data-plate-sure': '' }, sure, h('span', null, h('b', null, sureText[0]), h('br'), h('small', null, sureText[1]))),
       go, steps,
       isPrinting(p) && h('small', null, 'The printer is busy.')));
 }
@@ -469,10 +470,13 @@ function plateLine(ctx, p, refresh) {
   return h('div', { class: 'row', style: 'margin-top:8px;gap:0;min-height:36px' }, h('small', { class: 'muted', id: 'plate-installed' }, 'Build plate: ' + (p.plate || 'Not set')), sel, detect);
 }
 
-function draw(ctx, body, { camHost, model, recent }, p, mine, refresh, printers, jobs) {
+function draw(ctx, body, { camHost, model, recent }, p, mine, refresh, printers, jobs, plates) {
   const waiting = mine.filter((j) => j.state === 'queued');
   const queueCard = h('section', { class: 'card' }, h('div', { class: 'row between' }, h('h2', { style: 'margin:0' }, 'Queue'), h('a', { href: '#/queue' }, 'Open queue')),
-    mine.length ? h('div', { class: 'stale-host' }, staleNote(), h('ol', { class: 'tl-list' }, mine.map((j) => h('li', { class: 'tl-item plain' }, jobRow(j, { ctx, printers, jobs, refresh, group: waiting, idx: waiting.indexOf(j), tl: true })))))
+    mine.length ? h('div', { class: 'stale-host' }, staleNote(), h('ol', { class: 'tl-list' }, mine.map((j) => {
+      const o = { ctx, printers, jobs, plates, refresh, group: waiting, idx: waiting.indexOf(j), tl: true }, wipe = clearRow(j, o);
+      return [wipe && h('li', { class: 'tl-item plain' }, wipe), h('li', { class: 'tl-item plain' }, jobRow(j, o))];
+    })))
       : h('p', { class: 'muted' }, 'Nothing waiting.'));
   clear(body,
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, p.name), h('div', { class: 'sub' }, `${p.model} · ${p.serial.slice(0, 4)}…${p.serial.slice(-3)}`)), statusPill(p)),

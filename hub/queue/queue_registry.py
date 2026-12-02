@@ -9,7 +9,7 @@ import time
 
 PLATES = ("Textured PEI Plate", "Cool Plate", "Engineering Plate", "High Temp Plate", "Supertack Plate")  # as the slicer names them
 NOZZLE_SIZES = ("0.2", "0.4", "0.6", "0.8")  # mm, the sizes the printers take
-FIELDS = ("name", "model", "account", "prefix", "plate_type", "nozzles", "pause_entities", "electricity_kwh_price", "owner")  # owner: HA user id or ""
+FIELDS = ("name", "model", "account", "prefix", "plate_type", "nozzles", "pause_entities", "electricity_kwh_price", "owner", "beside_parts")  # owner: HA user id or ""
 
 
 def check_nozzles(nozzles):
@@ -84,6 +84,7 @@ class Registry:
         entry = {k: fields.get(k) or "" for k in FIELDS}
         entry["pause_entities"] = pause
         entry["nozzles"] = check_nozzles(fields.get("nozzles"))
+        entry["beside_parts"] = fields.get("beside_parts") is True
         with self.lock:
             self.printers[serial] = entry
             write_json(self.path, self.printers)

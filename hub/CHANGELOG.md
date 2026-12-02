@@ -1,9 +1,19 @@
 # Changelog
 
-## 3.58.0
+## 3.59.1
 
 - Bridge: the daemon sets up the Bambu network plugin the way Bambu Studio does. It registers `queue_on_main`, which runs the plugin's deferred work on one dedicated thread of the shim, and it registers all callbacks before `start()`. The daemon logs the return code of `set_queue_on_main` and the first time the plugin uses it.
 - Why: the plugin stops reading its MQTT socket a few minutes after each connect (3.57.2 live logs). The shim never registered `queue_on_main` and registered callbacks after `start()`. This tests whether either difference causes the stall.
+
+## 3.59.0 (unreleased)
+
+- Setup: new printer switch "Print beside old parts" (`beside_parts`, off by default). Off, every job waits for an empty plate as before. It stays off until a test print on the real printer has shown the moves are safe.
+- Queue: the next print starts beside parts of earlier prints on the plate, with no reslice. Druckwerk measures each queued file once (in the background, kept in `layouts/` of the data folder) and plans the queue per printer: where each job sits, which parts stay on the plate and where the toolhead may not go. A job that fits beside the leftovers is sent as a shifted copy of its file (`<name>.dw-<job id>.gcode.3mf`, X/Y shifted, travels near old parts lifted in Z) after an independent check of the new G-code; the copy is deleted when the job ends.
+- Queue: when no further job fits, the queue shows a "Clear the plate" row before the next job. Every queue change (add, reorder, move, cancel, skip) plans again by itself.
+- Plate state per printer (`empty`, `parts`, `unknown`, in `plates_state.json`): a finished print leaves its parts, a failed or cancelled print or a print Druckwerk did not start makes it `unknown`. `POST /api/printers/<serial>/plate/clear` and a plate check or Detect that finds the plate empty reset it, so the keep-out zones are gone.
+- Auto-start: with parts on the plate on purpose, the plate check lists them (position in words and mm, height) and answers `empty` when nothing else of print size is there; the new answer `bare: yes` says the plate is completely free and resets it.
+- 3D view: the queue and history views draw the keep-out zone (toolhead clearance around each leftover) and the shifted job.
+- The vendor's start G-code may pause a print when old parts are on the plate (foreign object detection). Druckwerk does not change it; a real print test is open.
 
 ## 3.57.2
 
