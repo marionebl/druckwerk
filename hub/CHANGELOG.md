@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.60.1 (unreleased)
+
+- UI: the build plate line on the printer page is a flex row. A plate icon marks the label, the select takes the free width, and Detect has a camera icon. Before, the select and button had a left margin and stacked with uneven spacing.
+
 ## 3.60.0 (unreleased)
 
 - Queue: Cancel works while the file is sent to the printer. The job shows "Cancelling" until the send ends. If the printer got the file, Druckwerk stops the print at once (during heating or calibration, before anything prints); a refused send ends the job as cancelled. Before, the cancel was refused until the job showed Starting.

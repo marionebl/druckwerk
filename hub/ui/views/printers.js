@@ -455,11 +455,11 @@ function startNext(ctx, p, mine, refresh, printers) {
 
 // The plate in the printer: the printer does not report it, so a person sets it. The line keeps its height with or without the select.
 function plateLine(ctx, p, refresh) {
-  const sel = ctx.canManage(p.serial) && h('select', { id: 'plate-set', 'aria-label': 'Build plate', style: 'margin-left:8px' },
+  const sel = ctx.canManage(p.serial) && h('select', { id: 'plate-set', 'aria-label': 'Build plate' },
     !p.plate && h('option', { value: '' }, 'Choose…'), PLATES.map((x) => h('option', { value: x, selected: x === p.plate }, x)));
   if (sel) sel.addEventListener('change', async () => { if (sel.value && await attempt(() => api.setPlate(p.serial, sel.value), 'Build plate saved')) refresh(); });
   // The camera can tell the plate; the button is always there so the line does not move while it works.
-  const detect = ctx.canManage(p.serial) && h('button', { class: 'btn', id: 'plate-detect', style: 'margin-left:8px' }, 'Detect');
+  const detect = ctx.canManage(p.serial) && h('button', { class: 'btn', id: 'plate-detect' }, icon('camera', 16), 'Detect');
   if (detect) detect.addEventListener('click', async () => {
     detect.disabled = true;
     const r = await attempt(() => api.detectPlate(p.serial));
@@ -467,7 +467,7 @@ function plateLine(ctx, p, refresh) {
     if (!r) return;
     if (r.set) { toast('Detected ' + r.plate, 'ok'); refresh(); } else toast('Not sure: ' + r.reason, 'error');
   });
-  return h('div', { class: 'row', style: 'margin-top:8px;gap:0;min-height:36px' }, h('small', { class: 'muted', id: 'plate-installed' }, 'Build plate: ' + (p.plate || 'Not set')), sel, detect);
+  return h('div', { class: 'row plate-line' }, h('small', { class: 'muted', id: 'plate-installed' }, icon('layers', 16), 'Build plate: ' + (p.plate || 'Not set')), sel, detect);
 }
 
 function draw(ctx, body, { camHost, model, recent }, p, mine, refresh, printers, jobs, plates) {
