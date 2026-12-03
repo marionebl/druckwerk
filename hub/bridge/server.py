@@ -304,6 +304,7 @@ class Daemon:
         self.print_cut = False  # set when a restart for a closed MQTT connection cut a print start
         self.started = self.last_restart = 0.0
         self.suspect = None  # {serial, since, silent} of a camera URL timeout that still needs a look
+        self.quiet_until = 0.0  # no suspect is taken up before this time: the printer was offline in the printer cloud
         self.bad_since = None  # since when /health did not answer although the process runs
         self.status_bad = {}  # serial -> since when its /status calls fail
         self.mqtt_since = None  # since when the broker has closed the MQTT connection
@@ -328,6 +329,8 @@ class Daemon:
     def camera_timeout(self, serial):
         """The plugin may have stopped delivering status. The monitor probes the printer before it restarts anything."""
         age = time.time() - self.started
+        if time.time() < self.quiet_until:
+            return
         if age < START_GRACE:
             log("[%s] camera timeout %.0fs after daemon start: within the grace period, ignored" % (self.acc.id, age))
             return
@@ -408,6 +411,16 @@ class Daemon:
         elif self.bad_since is None:
             self.bad_since = now
 
+    def cloud_online(self, serial):
+        """The printer cloud's online flag of the printer; None when it cannot say."""
+        try:
+            token = read_cloud(self.acc.creds).get("token")
+            devices = cloud("GET", "/v1/iot-service/api/user/bind", token=token).get("devices", [])
+            flag = next((d.get("online") for d in devices if d.get("dev_id") == serial), None)
+        except (Upstream, AttributeError):
+            return None
+        return flag if isinstance(flag, bool) else None
+
     def check(self, now):
         s = self.suspect
         if not s:
@@ -419,6 +432,12 @@ class Daemon:
         if now - self.last_restart < RESTART_BACKOFF or self.busy:
             return  # wait; a print start or command runs, or the last restart was recent
         if not dead and not s["silent"]:
+            # A printer that is switched off sends no status. That says nothing about the daemon, and a restart
+            # does not bring the printer back (live 2026-12-03: a restart every 5 minutes for hours).
+            if self.cloud_online(s["serial"]) is False:
+                log("[%s] printer %s is offline in the printer cloud: no probe, no restart" % (self.acc.id, s["serial"]))
+                self.suspect, self.quiet_until = None, now + RESTART_BACKOFF
+                return
             answered = self.probe(s["serial"])
             if answered is not None:
                 log("[%s] camera timeout probe: status answered in %.1fs, no restart" % (self.acc.id, answered))

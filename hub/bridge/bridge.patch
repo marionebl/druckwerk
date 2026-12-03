@@ -1,6 +1,6 @@
 diff -ruN -x tests -x target a/Cargo.lock b/Cargo.lock
---- a/Cargo.lock	2026-11-30 18:06:59.476936212 +0000
-+++ b/Cargo.lock	2026-11-30 18:06:59.484024781 +0000
+--- a/Cargo.lock	2026-12-03 07:36:27.843945734 +0000
++++ b/Cargo.lock	2026-12-03 07:36:27.847197383 +0000
 @@ -235,8 +235,29 @@
  ]
  
@@ -125,8 +125,8 @@ diff -ruN -x tests -x target a/Cargo.lock b/Cargo.lock
  version = "0.1.1"
  source = "registry+https://github.com/rust-lang/crates.io-index"
 diff -ruN -x tests -x target a/Cargo.toml b/Cargo.toml
---- a/Cargo.toml	2026-11-30 18:06:59.477201094 +0000
-+++ b/Cargo.toml	2026-11-30 18:06:59.484024781 +0000
+--- a/Cargo.toml	2026-12-03 07:36:27.843995809 +0000
++++ b/Cargo.toml	2026-12-03 07:36:27.846720840 +0000
 @@ -24,6 +24,7 @@
  dirs = "6"
  uuid = { version = "1", features = ["v5"] }
@@ -136,8 +136,8 @@ diff -ruN -x tests -x target a/Cargo.toml b/Cargo.toml
  [build-dependencies]
  cc = "1"
 diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
---- a/shim/shim.cpp	2026-11-30 18:06:59.477260876 +0000
-+++ b/shim/shim.cpp	2026-12-02 09:24:00.944167423 +0000
+--- a/shim/shim.cpp	2026-12-03 07:36:27.844388996 +0000
++++ b/shim/shim.cpp	2026-12-03 07:36:27.846766668 +0000
 @@ -8,7 +8,16 @@
   * The library is loaded at runtime via dlopen — no compile-time linking needed.
   */
@@ -643,8 +643,8 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
 +
  } // extern "C"
 diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
---- a/src/agent.rs	2026-11-30 18:06:59.477299007 +0000
-+++ b/src/agent.rs	2026-12-02 09:19:47.755572125 +0000
+--- a/src/agent.rs	2026-12-03 07:36:27.844445404 +0000
++++ b/src/agent.rs	2026-12-03 07:36:27.846863733 +0000
 @@ -45,6 +45,33 @@
      pub timelapse: bool,
      #[serde(default = "default_true")]
@@ -921,8 +921,8 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          let result = super::to_cstring("hello");
          assert!(result.is_ok());
 diff -ruN -x tests -x target a/src/callbacks.rs b/src/callbacks.rs
---- a/src/callbacks.rs	2026-11-30 18:06:59.477358248 +0000
-+++ b/src/callbacks.rs	2026-11-30 18:07:20.701514197 +0000
+--- a/src/callbacks.rs	2026-12-03 07:36:27.844546454 +0000
++++ b/src/callbacks.rs	2026-12-03 07:36:27.846914913 +0000
 @@ -5,8 +5,15 @@
  
  use std::ffi::CStr;
@@ -967,7 +967,7 @@ diff -ruN -x tests -x target a/src/callbacks.rs b/src/callbacks.rs
          dev_id: dev,
 diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 --- a/src/camera.rs	1970-01-01 00:00:00.000000000 +0000
-+++ b/src/camera.rs	2026-12-01 06:47:35.558532383 +0000
++++ b/src/camera.rs	2026-12-03 07:36:27.846930069 +0000
 @@ -0,0 +1,1512 @@
 +//! Camera support: mint a Bambu camera URL and grab one still frame.
 +//!
@@ -2482,8 +2482,8 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +    }
 +}
 diff -ruN -x tests -x target a/src/ffi.rs b/src/ffi.rs
---- a/src/ffi.rs	2026-11-30 18:06:59.477457725 +0000
-+++ b/src/ffi.rs	2026-12-02 09:24:17.738632632 +0000
+--- a/src/ffi.rs	2026-12-03 07:36:27.844602081 +0000
++++ b/src/ffi.rs	2026-12-03 07:36:27.847183471 +0000
 @@ -28,6 +28,10 @@
      pub task_record_timelapse: c_int,
      pub task_use_ams: c_int,
@@ -2570,8 +2570,8 @@ diff -ruN -x tests -x target a/src/ffi.rs b/src/ffi.rs
      pub fn bambu_shim_load(lib_path: *const c_char) -> c_int;
      pub fn bambu_shim_load_error() -> *const c_char;
 diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
---- a/src/handle.rs	2026-11-30 18:06:59.477386128 +0000
-+++ b/src/handle.rs	2026-12-01 18:30:29.395675886 +0000
+--- a/src/handle.rs	2026-12-03 07:36:27.844859587 +0000
++++ b/src/handle.rs	2026-12-03 07:36:27.847003418 +0000
 @@ -6,14 +6,62 @@
  //! oneshot channels. This avoids blocking the tokio runtime and eliminates
  //! lock contention — `/health` and `/ping` never wait for long MQTT queries.
@@ -2785,8 +2785,8 @@ diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
          let result = handle.start_print(req).await;
          assert!(result.is_err());
 diff -ruN -x tests -x target a/src/main.rs b/src/main.rs
---- a/src/main.rs	2026-11-30 18:06:59.477401432 +0000
-+++ b/src/main.rs	2026-12-01 06:48:07.647950466 +0000
+--- a/src/main.rs	2026-12-03 07:36:27.844884143 +0000
++++ b/src/main.rs	2026-12-03 07:36:27.847019270 +0000
 @@ -4,6 +4,7 @@
  //! Phase 2: `daemon` subcommand — axum HTTP API on localhost
  
@@ -2878,8 +2878,8 @@ diff -ruN -x tests -x target a/src/main.rs b/src/main.rs
  
              // Pre-subscribe to all configured printers so the cache is warm
 diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
---- a/src/server.rs	2026-11-30 18:06:59.477418684 +0000
-+++ b/src/server.rs	2026-11-30 20:30:41.646648568 +0000
+--- a/src/server.rs	2026-12-03 07:36:27.844980984 +0000
++++ b/src/server.rs	2026-12-03 07:36:27.847060217 +0000
 @@ -11,6 +11,9 @@
  //!   GET  /status/:device_id — cached printer status (instant) or live query
  //!   GET  /ams/:device_id    — AMS tray info extracted from cached status
@@ -2917,7 +2917,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
  }
  
  #[derive(Serialize, Deserialize)]
-@@ -161,9 +170,35 @@
+@@ -161,9 +170,59 @@
          bridge_version: env!("CARGO_PKG_VERSION").into(),
          api_version: API_VERSION,
          plugin_version: state.plugin_version.clone(),
@@ -2925,20 +2925,29 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      })
  }
  
-+/// A subscribed device that sent nothing for this long is subscribed again.
++/// A subscribed device that sent nothing for this long is subscribed again, in the background.
 +const STALE_RESUBSCRIBE: Duration = Duration::from_secs(180);
++const RESUBSCRIBE_INTERVAL: Duration = Duration::from_secs(600);
 +const PUSHALL_INTERVAL: Duration = Duration::from_secs(60);
-+static LAST_PUSHALL: std::sync::Mutex<Option<HashMap<String, Instant>>> = std::sync::Mutex::new(None);
++type Throttle = std::sync::Mutex<Option<HashMap<String, Instant>>>;
++static LAST_PUSHALL: Throttle = std::sync::Mutex::new(None);
++static LAST_RESUBSCRIBE: Throttle = std::sync::Mutex::new(None);
++
++/// True at most once per `every` for each key.
++fn due(slot: &Throttle, key: &str, every: Duration) -> bool {
++    let mut last = slot.lock().unwrap();
++    let last = last.get_or_insert_with(HashMap::new);
++    if last.get(key).is_some_and(|t| t.elapsed() < every) {
++        return false;
++    }
++    last.insert(key.to_string(), Instant::now());
++    true
++}
 +
 +/// Send a pushall without a new subscribe, at most once per `PUSHALL_INTERVAL` per device.
 +fn request_pushall(state: &SharedState, device_id: &str) {
-+    {
-+        let mut last = LAST_PUSHALL.lock().unwrap();
-+        let last = last.get_or_insert_with(HashMap::new);
-+        if last.get(device_id).is_some_and(|t| t.elapsed() < PUSHALL_INTERVAL) {
-+            return;
-+        }
-+        last.insert(device_id.to_string(), Instant::now());
++    if !due(&LAST_PUSHALL, device_id, PUSHALL_INTERVAL) {
++        return;
 +    }
 +    let handle = state.handle.clone();
 +    let dev = device_id.to_string();
@@ -2950,31 +2959,62 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
 +    });
 +}
 +
++/// Subscribe again off the request path, at most once per `RESUBSCRIBE_INTERVAL` per device. The call waits its
++/// full timeout when the printer is off, and the agent thread serves nothing else meanwhile.
++fn request_resubscribe(state: &SharedState, device_id: &str) {
++    if !due(&LAST_RESUBSCRIBE, device_id, RESUBSCRIBE_INTERVAL) {
++        return;
++    }
++    let handle = state.handle.clone();
++    let dev = device_id.to_string();
++    tokio::spawn(async move {
++        if let Err(e) = handle.subscribe_and_pushall(dev.clone(), Duration::from_secs(10)).await {
++            tracing::warn!(device_id = %dev, error = %e, "subscribe again failed");
++        }
++    });
++}
++
  async fn get_status(
      State(state): State<SharedState>,
      Path(device_id): Path<String>,
-@@ -179,12 +214,14 @@
+@@ -178,15 +237,28 @@
+ 
      {
          let cache = state.cache.read().unwrap();
-         if let Some(cached) = cache.get(&device_id) {
+-        if let Some(cached) = cache.get(&device_id) {
 -            let max_age = if is_subscribed {
 -                Duration::from_secs(10)
 -            } else {
 -                Duration::from_secs(30)
 -            };
 -            if cached.updated_at.elapsed() < max_age {
-+            let age = cached.updated_at.elapsed();
+-                return Ok(Json(cached.payload.clone()));
++        let cached = cache.get(&device_id);
++        let age = cached.map(|c| c.updated_at.elapsed());
++        if let (Some(c), Some(age)) = (cached, age) {
 +            if age < Duration::from_secs(10) || (!is_subscribed && age < Duration::from_secs(30)) {
-+                return Ok(Json(cached.payload.clone()));
++                return Ok(Json(c.payload.clone()));
 +            }
-+            // Live 2026-11-30: the H2S reports only every 10-20 s while printing, so each poll re-subscribed,
-+            // and a plugin subscribe call hung the agent thread after some minutes. Ask for a report instead.
-+            if is_subscribed && age < STALE_RESUBSCRIBE {
-+                request_pushall(&state, &device_id);
-                 return Ok(Json(cached.payload.clone()));
++        }
++        if is_subscribed {
++            // Live 2026-12-03: with the printer off, each poll subscribed here and the call waited its full 10 s
++            // while holding the agent thread. The H2S also reports only every 10-20 s while printing, so ask for a
++            // report and answer from the cache or at once with 504; the cache updater stores the reply.
++            request_pushall(&state, &device_id);
++            if let (Some(c), Some(age)) = (cached, age) {
++                if age < STALE_RESUBSCRIBE {
++                    return Ok(Json(c.payload.clone()));
++                }
              }
++            request_resubscribe(&state, &device_id);
++            return Err(err(
++                StatusCode::GATEWAY_TIMEOUT,
++                format!("no status received from {device_id}"),
++            ));
          }
-@@ -365,6 +402,32 @@
+     }
+ 
+@@ -365,6 +437,32 @@
      })))
  }
  
@@ -3007,7 +3047,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
  /// POST /print — multipart upload
  ///
  /// Fields:
-@@ -529,7 +592,7 @@
+@@ -529,7 +627,7 @@
  }
  
  /// Get printer status for AMS tray parsing. Checks cache first, then does a live query.
@@ -3016,7 +3056,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      state: &SharedState,
      device_id: &str,
  ) -> Option<serde_json::Value> {
-@@ -594,30 +657,93 @@
+@@ -594,30 +692,93 @@
  // Background cache updater
  // ---------------------------------------------------------------------------
  
@@ -3112,7 +3152,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
              // Group messages by device_id, keep the best (largest) per device
              let mut best_per_device: HashMap<String, &crate::callbacks::MqttMessage> =
                  HashMap::new();
-@@ -706,6 +832,7 @@
+@@ -706,6 +867,7 @@
              .collect(),
          started_at: Instant::now(),
          plugin_version: "02.05.00.00".into(),
@@ -3120,7 +3160,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      });
      state
  }
-@@ -733,9 +860,15 @@
+@@ -733,9 +895,15 @@
          .route("/printers", get(list_printers))
          .route("/status/:device_id", get(get_status))
          .route("/ams/:device_id", get(get_ams))
@@ -3136,7 +3176,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
          .with_state(state)
  }
  
-@@ -747,6 +880,36 @@
+@@ -747,6 +915,36 @@
  mod tests {
      use super::*;
  
@@ -3173,7 +3213,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      fn sample_status() -> serde_json::Value {
          serde_json::json!({
              "print": {
-@@ -798,6 +961,35 @@
+@@ -798,6 +996,97 @@
          assert_eq!(body.cached_devices, vec!["DEV001"]);
      }
  
@@ -3206,10 +3246,72 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
 +        assert_eq!(pushalls, 1, "pushall is rate limited");
 +    }
 +
++    // Live 2026-12-03: the printer was off. Every /status subscribed in the request and held the agent thread for
++    // 10 s, and the queued drains and pushalls waited behind it. The agent receiver here never answers.
++    async fn silent_state(dev: &str, age_secs: Option<u64>) -> (axum_test::TestServer, tokio::sync::mpsc::Receiver<crate::handle::AgentCommand>) {
++        let (handle, rx) = crate::handle::test_handle_with_receiver();
++        let base = mock_state(HashMap::new());
++        let cache = age_secs.map(|a| (dev.to_string(), DeviceStatus { payload: sample_status(), updated_at: Instant::now() - Duration::from_secs(a) }));
++        let state = Arc::new(AppState { handle, cache: RwLock::new(cache.into_iter().collect()),
++            subscribed_devices: RwLock::new([dev.to_string()].into_iter().collect()), printers: Vec::new(),
++            started_at: Instant::now(), plugin_version: base.plugin_version.clone(), camera: Default::default() });
++        (axum_test::TestServer::new(router(state)).unwrap(), rx)
++    }
++
++    async fn status_at_once(server: &axum_test::TestServer, dev: &str) -> axum_test::TestResponse {
++        tokio::time::timeout(Duration::from_secs(2), server.get(&format!("/status/{dev}"))).await
++            .expect("status waited for the agent thread")
++    }
++
++    #[tokio::test]
++    async fn silent_printer_without_a_cache_answers_504_at_once_and_does_not_subscribe_in_the_request() {
++        use crate::handle::AgentCommand;
++        let (server, mut rx) = silent_state("DEVOFF1", None).await;
++        status_at_once(&server, "DEVOFF1").await.assert_status(StatusCode::GATEWAY_TIMEOUT);
++        let mut subscribes = 0;
++        while let Ok(Some(cmd)) = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
++            if let AgentCommand::SubscribeAndPushall { reply, .. } = cmd { subscribes += 1; let _ = reply.send(Ok(())); }
++        }
++        // One background subscribe is fine; the request itself must not wait for it.
++        assert!(subscribes <= 1, "subscribes = {subscribes}");
++    }
++
++    #[tokio::test]
++    async fn status_older_than_the_resubscribe_age_answers_504_at_once() {
++        let (server, _rx) = silent_state("DEVOFF2", Some(200)).await;
++        status_at_once(&server, "DEVOFF2").await.assert_status(StatusCode::GATEWAY_TIMEOUT);
++    }
++
++    #[tokio::test]
++    async fn status_between_10_and_180_s_old_is_served_from_the_cache() {
++        let (server, _rx) = silent_state("DEVOFF3", Some(60)).await;
++        let resp = status_at_once(&server, "DEVOFF3").await;
++        resp.assert_status_ok();
++        assert_eq!(resp.json::<serde_json::Value>()["print"]["gcode_state"], "RUNNING");
++    }
++
++    #[tokio::test]
++    async fn a_silent_printer_is_subscribed_again_in_the_background_once_per_interval() {
++        use crate::handle::AgentCommand;
++        let (server, mut rx) = silent_state("DEVOFF4", Some(200)).await;
++        for _ in 0..3 {
++            status_at_once(&server, "DEVOFF4").await.assert_status(StatusCode::GATEWAY_TIMEOUT);
++        }
++        let mut subscribes = 0;
++        while let Ok(Some(cmd)) = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
++            match cmd {
++                AgentCommand::SubscribeAndPushall { reply, .. } => { subscribes += 1; let _ = reply.send(Ok(())); }
++                AgentCommand::SendMessage { reply, .. } => { let _ = reply.send(Ok(0)); }
++                _ => {}
++            }
++        }
++        assert_eq!(subscribes, 1);
++    }
++
      #[tokio::test]
      async fn status_returns_cached() {
          let mut devices = HashMap::new();
-@@ -995,6 +1187,15 @@
+@@ -995,6 +1284,15 @@
      }
  
      #[tokio::test]
@@ -3225,7 +3327,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      async fn nonexistent_route_returns_404() {
          let state = mock_state(HashMap::new());
          let app = router(state);
-@@ -1028,3 +1229,19 @@
+@@ -1028,3 +1326,19 @@
          assert_eq!(body["print"]["mc_percent"], 0);
      }
  }

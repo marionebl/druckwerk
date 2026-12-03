@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.60.2 (unreleased)
+
+- Bridge: a switched-off printer no longer makes the bridge restart its daemon every 5 minutes. When a camera URL times out and the printer cloud lists the printer as offline, the bridge sends no probe and no restart, and ignores further camera timeouts for 5 minutes. If the cloud cannot say, the old probe and restart run as before.
+- Bridge daemon: `/status` of a subscribed printer never subscribes inside the request. With no report for 180 s it answers 504 at once, asks for a report (pushall, at most once per minute) and subscribes again in the background at most once per 10 minutes. Before, each poll waited 10 s on the daemon's only agent thread, so drains, pushalls and camera URLs queued behind it and `/api/status` timed out.
+- Why: live 2026-12-02 22:38 UTC the H2S went off. From then the bridge restarted the daemon every 5 minutes (81 restarts read until 07:42 UTC) and `/api/status` timed out between restarts. Home Assistant's own printer integration showed the printer as offline from the same minute and had no such effect.
+
 ## 3.60.1 (unreleased)
 
 - UI: the build plate line on the printer page is a flex row. A plate icon marks the label, the select takes the free width, and Detect has a camera icon. Before, the select and button had a left margin and stacked with uneven spacing.
