@@ -1461,7 +1461,7 @@ def check_plate_detect(page, base, ident, go):
     page.wait_for_selector("#plate-set")
     assert page.locator("#plate-set option").first.text_content() == "Camera", "the first option is Camera"
     assert page.locator("#plate-set").input_value() == "High Temp Plate"
-    assert page.locator("#plate-installed").text_content() == "Build plate: High Temp Plate · set by hand (overrides the camera)", page.locator("#plate-installed").text_content()
+    assert page.locator("#plate-installed").text_content() == "Build plate: High Temp Plate · by hand", page.locator("#plate-installed").text_content()
     button, line = page.locator("#plate-detect"), page.locator("#plate-installed").locator("xpath=..")
     height = line.bounding_box()["height"]
     button.click()  # an override: the camera reports, the plate stays

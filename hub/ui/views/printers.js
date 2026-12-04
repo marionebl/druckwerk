@@ -471,7 +471,7 @@ function plateLine(ctx, p, refresh) {
     if (r.set) { toast('Detected ' + r.plate, 'ok'); refresh(); } else if (p.plate_manual && r.confidence === 'high') toast('The camera sees the ' + r.plate + '; the plate is set by hand.', 'ok');
     else toast('Not sure: ' + r.reason, 'error');
   });
-  const text = 'Build plate: ' + (p.plate || 'Not set') + (p.plate_manual ? ' · set by hand (overrides the camera)' : p.plate ? ' · camera' : '');
+  const text = 'Build plate: ' + (p.plate || 'Not set') + (p.plate_manual ? ' · by hand' : p.plate ? ' · camera' : '');
   return h('div', { class: 'row plate-line' }, h('small', { class: 'muted', id: 'plate-installed' }, icon('layers', 16), text), sel, detect);
 }
 

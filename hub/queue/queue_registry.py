@@ -72,6 +72,7 @@ class Registry:
         serial = str(serial or "").strip()
         if not serial:
             raise ValueError("serial is required")
+        fields.pop("plate_manual", None)  # get() adds it; put() works it out from the plate change
         unknown = set(fields) - set(FIELDS)
         if unknown:
             raise ValueError("unknown printer fields: " + ", ".join(sorted(unknown)))

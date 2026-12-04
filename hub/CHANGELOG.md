@@ -4,7 +4,7 @@
 
 - Every print start asks the camera for the build plate first, also a start by hand, by the Home Assistant actions and by the Start button. A sure answer is stored, and a job sliced for another plate is refused with the usual text, nothing is sent. A start by auto-start does not ask twice. If the camera is not sure or fails, the stored plate stays and the start goes on; with no stored plate the start is refused: "The camera could not tell the build plate (<reason>). Choose the plate to override." A drying never asks.
 - A plate that a person chooses is an override (`plate_manual`): the camera never changes it, and the start does not ask. Choosing "Camera" in the plate select (`POST /api/printers/{serial}/plate` with `{"plate": null}`) ends the override and keeps the last plate until the camera sees one. The printer list has `plate_manual`.
-- The start dialog and the Start next card no longer ask for the plate: they say the camera checks it, and the select starts at "Camera". The printer page shows where the plate comes from ("camera" or "set by hand (overrides the camera)").
+- The start dialog and the Start next card no longer ask for the plate: they say the camera checks it, and the select starts at "Camera". The printer page shows where the plate comes from ("camera" or "by hand"; a plate set by hand overrides the camera).
 - The start can take up to two minutes while the camera works. It shows no step for the check yet.
 
 ## 3.60.2 (unreleased)
