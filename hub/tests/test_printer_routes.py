@@ -90,9 +90,10 @@ def test_printer_plate_is_set_by_admins_of_the_printer(hub):
     assert hub.req("POST", url, {"plate": "Cool Plate"}, user=USER)[0] == 403  # no grant
     hub.grant(USER, SERIAL)
     assert hub.req("POST", url, {"plate": "Cool Plate"}, user=USER)[0] == 403  # a plain user
-    for bad in ("Gold Plate", "", None, 3):
+    for bad in ("Gold Plate", "", 3):
         assert hub.req("POST", url, {"plate": bad}, user=ADMIN)[0] == 400
-    assert hub.req("POST", url, {"plate": "High Temp Plate"}, user=ADMIN) == (200, {"plate": "High Temp Plate"})
+    assert hub.req("POST", url, {}, user=ADMIN)[0] == 400  # null ends the override; a missing key is a mistake
+    assert hub.req("POST", url, {"plate": "High Temp Plate"}, user=ADMIN) == (200, {"plate": "High Temp Plate", "plate_manual": True})
     assert hub.req("GET", "/api/printers", user=ADMIN)[1][0]["plate"] == "High Temp Plate"
     p = hub.app.registry.get(SERIAL)
     assert (p["plate_type"], p["name"], p["prefix"], p["electricity_kwh_price"]) == ("High Temp Plate", "Lab", "lab_h2s", 0.4)
@@ -221,3 +222,17 @@ def test_plate_detect_sets_the_plate_for_admins_of_the_printer_only(hub, monkeyp
     status, r = hub.req("POST", url, {}, user=ADMIN)
     assert (r["plate"], r["confidence"], r["set"]) == ("Cool Plate", "low", False)
     assert hub.app.registry.get(SERIAL)["plate_type"] == "Textured PEI Plate"
+
+
+def test_a_chosen_plate_overrides_the_camera_and_null_ends_it(hub):
+    hub.setup_printers()
+    url = "/api/printers/%s/plate" % SERIAL
+
+    def printer():
+        return hub.req("GET", "/api/printers", user=ADMIN)[1][0]
+    assert printer()["plate_manual"] is False
+    assert hub.req("POST", url, {"plate": "Cool Plate"}, user=ADMIN) == (200, {"plate": "Cool Plate", "plate_manual": True})
+    assert (printer()["plate"], printer()["plate_manual"]) == ("Cool Plate", True)
+    assert hub.req("POST", url, {"plate": None}, user=ADMIN) == (200, {"plate": "Cool Plate", "plate_manual": False})
+    assert (printer()["plate"], printer()["plate_manual"]) == ("Cool Plate", False)
+    assert hub.req("POST", url, {"plate": None}, user=USER)[0] == 403

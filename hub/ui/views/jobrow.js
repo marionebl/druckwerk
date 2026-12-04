@@ -21,15 +21,18 @@ export const STATE = { pending_approval: ['Needs approval', 'warn'], queued: ['Q
 export const stateOf = (j) => (j.cancel_requested ? ['Cancelling', 'warn'] : STATE[j.state] || [j.state, '']);
 export const PLATES = ['Textured PEI Plate', 'Cool Plate', 'Engineering Plate', 'High Temp Plate', 'Supertack Plate'];
 export const shortPlate = (name) => String(name || '').replace(/ Plate$/, '');
-// The "Plate in the printer" choice of a start. Both lines share one grid cell, so the height is the same in every state.
-export function platePicker(want, have, onChange) {
-  const sel = h('select', { 'data-plate-select': '' }, h('option', { value: '' }, 'Choose the plate'), PLATES.map((x) => h('option', { value: x }, x)));
-  sel.value = have || '';
+// The "Plate in the printer" choice of a start: Camera (the default) or a plate that overrides the camera. All lines share
+// grid cells, so the height is the same in every state.
+export function platePicker(want, have, manual, onChange) {
+  const sel = h('select', { 'data-plate-select': '' }, h('option', { value: '' }, 'Camera'), PLATES.map((x) => h('option', { value: x }, x)));
+  sel.value = manual ? have || '' : '';
+  const camera = h('small', { 'data-plate-camera': '', class: 'muted' }, 'The camera checks the build plate before the start.');
   const same = h('small', { 'data-plate-same': '' }, want ? `Sliced for the ${want}.` : 'The file does not say which plate it needs.');
   const swap = h('small', { 'data-plate-swap': '', style: 'color:var(--warn)' }, `This job is sliced for the ${want}. Swap the plate, then choose it here.`);
-  const line = h('div', { style: 'display:grid' }, same, swap);
+  const grid = h('div', { style: 'display:grid' }, same, swap);
   for (const s of [same, swap]) s.style.gridArea = '1 / 1';
-  const ok = () => !!sel.value && (!want || sel.value === want);
+  const line = h('div', { style: 'display:grid;gap:2px' }, camera, grid);
+  const ok = () => !sel.value || !want || sel.value === want;
   const draw = () => {
     const bad = !!want && !!sel.value && sel.value !== want;
     same.style.visibility = bad ? 'hidden' : '';
@@ -38,6 +41,11 @@ export function platePicker(want, have, onChange) {
   sel.addEventListener('change', () => { draw(); onChange?.(); });
   draw();
   return { sel, line, ok, draw };
+}
+// The plate for a start request. "Camera" ends an override first; a plate name sets one (the start route saves it).
+export async function plateForStart(serial, value, manual) {
+  if (!value && manual) await api.setPlate(serial, null);
+  return value || undefined;
 }
 // The waiting jobs that one job's reorder call counts: all of one printer (or every printer for "any"), and a user sees only their own.
 const poolOf = (e, jobs, x0) => jobs.filter((x) => WAITING.includes(x.state) && (x0.target === 'any' || x.target === x0.target) && (e.isAdminFor(x0) || e.isOwn(x)));
@@ -95,9 +103,9 @@ export function expectedText(j, now = Date.now()) {
 
 // What a job needs from the rest of the page, read from the printer list (api.printers()).
 function env(ctx, printers) {
-  const names = {}, models = {}, installed = {}, starts = {}, plates = {};
+  const names = {}, models = {}, installed = {}, starts = {}, plates = {}, manual = {};
   for (const p of printers || []) {
-    names[p.serial] = p.name; models[p.serial] = p.model; installed[p.serial] = p.nozzle?.diameter; plates[p.serial] = p.plate || '';
+    names[p.serial] = p.name; models[p.serial] = p.model; installed[p.serial] = p.nozzle?.diameter; plates[p.serial] = p.plate || ''; manual[p.serial] = !!p.plate_manual;
     if (p.start && p.start_job) starts[p.start_job] = p.start;
   }
   const label = (target) => (target === 'any' ? 'Any compatible printer' : names[target] || target);
@@ -134,7 +142,7 @@ function env(ctx, printers) {
     if (!bad) { b.style.visibility = 'hidden'; b.disabled = true; b.tabIndex = -1; b.setAttribute('aria-hidden', 'true'); }
     return b;
   }
-  return { names, models, starts, plates, label, isAdminFor, isOwn, nozzleWhy, plateWhy, plateState, resliceButton };
+  return { names, models, starts, plates, manual, label, isAdminFor, isOwn, nozzleWhy, plateWhy, plateState, resliceButton };
 }
 
 // A failed call puts the box back, because the unchanged list is not redrawn.
@@ -207,16 +215,16 @@ export function startDialog(ctx, j, o) {
     const steps = h('div');  // the steps of the start while the request runs
     const sureText = plateSure(j, 'The last print is removed and the right filament is loaded.');
     const sync = () => (go.disabled = !sure.checked || !pick.ok());
-    const pick = platePicker(j.bed, e.plates[sel.value], sync);
+    const pick = platePicker(j.bed, e.plates[sel.value], e.manual[sel.value], sync);
     const go = btn('Start print', async () => {
       go.disabled = true;
       const stop = watchStart(sel.value, steps);
-      const done = await attempt(() => api.startJob(sel.value, j.id, pick.sel.value), 'Starting');
+      const done = await attempt(async () => api.startJob(sel.value, j.id, await plateForStart(sel.value, pick.sel.value, e.manual[sel.value])), 'Starting');
       stop();
       if (done) { close(true); o.refresh(); } else sync();
     }, 'primary', { disabled: true });
     sure.addEventListener('change', sync);
-    sel.addEventListener('change', () => { pick.sel.value = e.plates[sel.value] || ''; pick.draw(); sync(); });
+    sel.addEventListener('change', () => { pick.sel.value = e.manual[sel.value] ? e.plates[sel.value] || '' : ''; pick.draw(); sync(); });
     return h('div', { class: 'body' }, h('p', { class: 'muted', style: 'margin:0' }, j.name || j.source),
       j.target === 'any' && field('Printer', sel),
       j.target !== 'any' && h('p', { style: 'margin:0' }, 'Printer: ', h('b', null, e.label(j.target)), h('span', { hidden: true }, sel)),

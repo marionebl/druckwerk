@@ -242,7 +242,7 @@ def test_start_route_passes_the_plate_and_refuses_a_mismatch(hub):
     url = "/api/printers/%s/start" % SERIAL
     body = {"job_id": job["id"], "plate_clear": True}
     st, r = hub.req("POST", url, body, user=ADMIN)
-    assert st == 409 and r["error"] == "Set the build plate of this printer first: this job is sliced for the High Temp Plate."
+    assert st == 409 and r["error"] == "The camera could not tell the build plate (no reason given). Choose the plate to override."
     st, r = hub.req("POST", url, dict(body, plate="Cool Plate"), user=ADMIN)
     assert st == 409 and "the printer has the Cool Plate" in r["error"]
     assert hub.sent() == []
@@ -280,3 +280,33 @@ def test_an_unsure_plate_type_keeps_what_a_person_set(hub):
     hub.app.registry.printers[SERIAL].update(plate_type="High Temp Plate")
     run(hub)
     assert len(hub.sent()) == 1 and hub.app.registry.get(SERIAL)["plate_type"] == "High Temp Plate"
+
+
+def test_a_hand_start_detects_the_plate_and_refuses_what_the_camera_sees_wrong(hub):
+    model_says(hub, "empty", plate_type="textured_pei", plate_confidence="high", plate_reason="printed name")
+    hub.setup_printers()
+    hub.set_print(gcode_state="IDLE")
+    job = hub.queue_job(file="e")  # sliced for the High Temp Plate
+    url = "/api/printers/%s/start" % SERIAL
+    st_, r = hub.req("POST", url, {"job_id": job["id"], "plate_clear": True}, user=ADMIN)
+    assert st_ == 409 and r["error"] == "This job is sliced for the High Temp Plate; the printer has the Textured PEI Plate."
+    assert hub.sent() == [] and len(ai_calls(hub)) == 1
+    p = hub.app.registry.get(SERIAL)
+    assert (p["plate_type"], p["plate_manual"]) == ("Textured PEI Plate", False)
+
+
+def test_an_override_stops_the_camera_from_changing_the_plate_but_it_still_reports(hub):
+    model_says(hub, "empty", plate_type="textured_pei", plate_confidence="high")
+    hub.setup_printers()
+    hub.app.registry.set_plate(SERIAL, "High Temp Plate")
+    check = hub.app.autostart.plate_check(SERIAL)
+    assert hub.app.autostart.apply_plate(SERIAL, check) is False and check["plate_type"] == "Textured PEI Plate"
+    assert hub.app.registry.get(SERIAL)["plate_type"] == "High Temp Plate"
+
+
+def test_auto_start_detects_once_before_its_start(hub):
+    model_says(hub, "empty", plate_type="high_temp", plate_confidence="high")
+    hub.app.registry.printers[SERIAL].update(plate_type="High Temp Plate")
+    job = armed_job(hub, "e")
+    run(hub)
+    assert job_now(hub, job["id"])["state"] == "starting" and len(ai_calls(hub)) == 1

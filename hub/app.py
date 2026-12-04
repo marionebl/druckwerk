@@ -215,7 +215,8 @@ class App:
                            get_nozzle=self.installed_diameter, get_bed=self.job_bed, get_requests=self.job_requests,
                            get_start_state=lambda e: self.state(e, START_STATUS_AGE),
                            on_drop=self.drop_job_files, has_file=lambda j: os.path.isfile(self.share_path(j)),
-                           busy_until=self.busy_until, set_speed=self.set_speed, stop_print=self.stop_print, planner=self.plates)
+                           busy_until=self.busy_until, set_speed=self.set_speed, stop_print=self.stop_print, planner=self.plates,
+                           detect_plate=self.detect_plate)
         self._beds = {}  # share file name -> (mtime, plate the file is sliced for)
         self.plates_inbox = None  # set by hub.py when the app has a plates token
         self.media_roots = list(MEDIA_ROOTS)
@@ -622,6 +623,7 @@ class App:
             "current_job": dict(job) if job else None,
             "start": start, "start_job": start_job,
             "nozzle": now, "nozzles": nozzles.library(p, now), "plate": p["plate_type"] or None,
+            "plate_manual": p["plate_manual"],
             "queue_length": sum(1 for j in self.queue.jobs if j["state"] in WAITING and serial in self.access.serials_of(j)),
         }
 
@@ -1599,14 +1601,23 @@ class App:
         self.bridge_ok("POST", "/api/light/" + serial, {"on": on}, timeout=60)
         return {"on": on}
 
+    def detect_plate(self, serial):
+        """The camera's plate check before a hand start; a sure plate is stored unless a person set one."""
+        check = self.autostart.plate_check(serial)
+        self.autostart.apply_plate(serial, check)
+        return check
+
     def post_printer_plate(self, h, m, q, c):
         serial = m.group(1)
         self.printer_access(c, serial)
         if self.access.role(c, serial) != "admin":
             raise Forbidden("rule: only an admin of the printer can set its build plate")
-        plate = (h.json() or {}).get("plate")
+        body = h.json() or {}
+        if "plate" not in body:
+            raise ValueError("plate is required: a build plate name, or null for the camera")
+        plate = body["plate"]  # a name sets the override; null ends it
         self.registry.set_plate(serial, plate)
-        return {"plate": plate}
+        return {"plate": self.registry.get(serial)["plate_type"] or None, "plate_manual": plate is not None}
 
     def post_printer_plate_detect(self, h, m, q, c):
         serial = m.group(1)

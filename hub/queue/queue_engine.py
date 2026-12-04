@@ -91,7 +91,7 @@ def _tray_ok(v):
 class Queue:
     def __init__(self, registry, data_dir, get_state, call_service, get_trays=None,
                  clock=time.time, start_timeout=START_TIMEOUT, job_allowed=None, dry=None, send_print=None, get_nozzle=None, get_bed=None, get_requests=None,
-                 get_start_state=None, on_drop=None, has_file=None, busy_until=None, set_speed=None, stop_print=None, planner=None):
+                 get_start_state=None, on_drop=None, has_file=None, busy_until=None, set_speed=None, stop_print=None, planner=None, detect_plate=None):
         self.registry = registry
         self.planner = planner
         self.path = os.path.join(data_dir, "queue.json")
@@ -113,6 +113,8 @@ class Queue:
         self.get_bed = get_bed or (lambda job: None)  # get_bed(job) -> the plate name the job is sliced for; None when unknown
         # get_requests(job_id, fresh) -> open change requests [{"wait": "0.6 mm nozzle", ...}]; a job with one is blocked.
         self.get_requests = get_requests or (lambda job_id, fresh=False: [])
+        # detect_plate(serial) -> the camera's plate check (stores a sure plate); it takes up to a minute, so start() calls it unlocked.
+        self.detect_plate = detect_plate
         self.lock = threading.RLock()
         self.jobs, self.history = [], []
         # changing_filament lasts ~1 s, shorter than a poll; observe() latches it per serial.
@@ -412,9 +414,9 @@ class Queue:
         return next((j for j in self.jobs if j["state"] in BUSY and j.get("printer") == serial), None)
 
     # -- start --
-    def start(self, serial, plate_clear=False, job_id=None, confirmed=False, plate=None):
+    def start(self, serial, plate_clear=False, job_id=None, confirmed=False, plate=None, detect=True):
         # A person starts a job (a print after confirming the plate is clear, a drying after confirming the start),
-        # or auto-start does after its plate check (hub/autostart.py).
+        # or auto-start does after its plate check (hub/autostart.py; detect=False, it just looked).
         # The lock covers the choice and the reservation only; the send itself runs without it.
         printer = self.registry.get(serial)
         if not printer:
@@ -422,6 +424,9 @@ class Queue:
         status = self.get_start_state(self.registry.entities(serial)["print_status"])
         if status is None:  # None is also what an unreadable sensor gives; the person can only wait or look
             raise QueueError("the status of the printer is older than %d s or unknown; try again in a moment" % START_STATUS_AGE)
+        if detect and self.detect_plate and not plate and not printer["plate_manual"]:
+            self._detect(serial, job_id, status)
+            printer = self.registry.get(serial)
         with self.lock:
             if self._busy(serial):
                 raise QueueError("this printer already has a job starting, printing or drying")
@@ -476,6 +481,28 @@ class Queue:
             job.update(state="drying" if dry else "starting", error=None, started_at=self.clock())
             self._save()
             return job
+
+    def _detect(self, serial, job_id, status):
+        """Ask the camera for the build plate before a print starts. An answer that is not sure keeps the stored plate;
+        with none stored the start is refused."""
+        with self.lock:
+            if self._busy(serial) or status not in STARTABLE:
+                return  # the start below refuses with its own reason; no minute of camera work for that
+            job = self._find(job_id) if job_id else self.next_for(serial, fresh=True)
+            if not job or job["state"] != "queued" or job.get("kind") == "dry":
+                return
+            want = self.get_bed(job)
+        try:
+            check = self.detect_plate(serial)
+            reason = check.get("plate_reason") or check.get("reason")
+            sure = check.get("plate_confidence") == "high" and check.get("plate_type")
+        except Exception as e:  # noqa: BLE001 - a camera or model error must not stop a print the printer can still check
+            reason, sure = str(e) or e.__class__.__name__, False
+        have = self.registry.get(serial).get("plate_type")
+        log.info("%s: plate detection before the start: %s", serial,
+                 "sure of the %s" % have if sure else "not sure (%s), keeping %s" % (reason, have or "no plate"))
+        if want and not have:
+            raise QueueError("The camera could not tell the build plate (%s). Choose the plate to override." % reason)
 
     def _cancel_sent(self, job, refused):
         """A cancel came while the file was sent. A file that may have reached the printer gets a stop."""

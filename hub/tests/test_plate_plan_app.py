@@ -138,6 +138,7 @@ def test_the_second_job_prints_a_shifted_file_beside_the_first(hub):
     first, second = add(hub, "a"), add(hub, "b")
     measured(hub)
     assert hub.req("POST", "/api/printers/%s/start-next" % SERIAL, {"plate_clear": True}, user=ADMIN)[0] == 200
+    hub.ha.calls.clear()  # the hand start asked the camera for the plate; the tests count the auto-start's calls
     finish(hub, first["id"])
     status, body = hub.req("POST", "/api/printers/%s/start-next" % SERIAL, {"plate_clear": True}, user=ADMIN)
     assert status == 200, body
@@ -154,6 +155,7 @@ def first_of_two(hub):
     first, second = add(hub, "a"), add(hub, "b")
     measured(hub)
     assert hub.req("POST", "/api/printers/%s/start-next" % SERIAL, {"plate_clear": True}, user=ADMIN)[0] == 200
+    hub.ha.calls.clear()  # the hand start asked the camera for the plate; the tests count the auto-start's calls
     finish(hub, first["id"])
     assert hub.req("POST", "/api/queue/%s/auto-start" % second["id"], {"on": True}, user=ADMIN)[0] == 200
     return second

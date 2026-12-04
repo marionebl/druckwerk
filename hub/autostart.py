@@ -148,7 +148,7 @@ class AutoStart:
         self.set_wait(job_id, why)
         if why:
             return
-        check = None
+        check = None  # the start below skips its own detection: this check is the one for the print
         if job.get("kind") != "dry":
             plates = self.app.plates
             ahead = plates.behind(job, q.jobs, serial)
@@ -171,7 +171,7 @@ class AutoStart:
             if why:
                 return
         try:
-            q.start(serial, plate_clear=True, job_id=job_id, confirmed=True)
+            q.start(serial, plate_clear=True, job_id=job_id, confirmed=True, detect=False)
         except Exception as e:  # noqa: BLE001 - a refusal must not repeat every tick
             with q.lock:
                 if next((j["state"] for j in q.jobs if j["id"] == job_id), None) != "queued":
@@ -286,11 +286,13 @@ class AutoStart:
             return {"result": "error", "reason": str(e) or e.__class__.__name__, "at": at, "image": None}
 
     def apply_plate(self, serial, check):
-        """Store the detected plate in the registry when the model is sure (True then). A medium or low guess leaves it as it is."""
+        """Store the detected plate in the registry when the model is sure (True then). A medium or low guess, or a plate
+        a person set (override), leaves it as it is."""
         plate = check.get("plate_type")
-        if plate and check.get("plate_confidence") == "high":
-            if (self.app.registry.get(serial) or {}).get("plate_type") != plate:
-                self.app.registry.set_plate(serial, plate)
+        printer = self.app.registry.get(serial) or {}
+        if plate and check.get("plate_confidence") == "high" and not printer.get("plate_manual"):
+            if printer.get("plate_type") != plate:
+                self.app.registry.set_plate(serial, plate, manual=False)
                 log("%s: the camera shows the %s (%s)" % (serial, plate, check.get("plate_reason")))
             return True
         return False
