@@ -1,6 +1,6 @@
 diff -ruN -x tests -x target a/Cargo.lock b/Cargo.lock
---- a/Cargo.lock	2026-11-30 18:06:59.476936212 +0000
-+++ b/Cargo.lock	2026-11-30 18:06:59.484024781 +0000
+--- a/Cargo.lock	2026-12-03 07:36:27.843945734 +0000
++++ b/Cargo.lock	2026-12-03 07:36:27.847197383 +0000
 @@ -235,8 +235,29 @@
  ]
  
@@ -125,8 +125,8 @@ diff -ruN -x tests -x target a/Cargo.lock b/Cargo.lock
  version = "0.1.1"
  source = "registry+https://github.com/rust-lang/crates.io-index"
 diff -ruN -x tests -x target a/Cargo.toml b/Cargo.toml
---- a/Cargo.toml	2026-11-30 18:06:59.477201094 +0000
-+++ b/Cargo.toml	2026-11-30 18:06:59.484024781 +0000
+--- a/Cargo.toml	2026-12-03 07:36:27.843995809 +0000
++++ b/Cargo.toml	2026-12-03 07:36:27.846720840 +0000
 @@ -24,6 +24,7 @@
  dirs = "6"
  uuid = { version = "1", features = ["v5"] }
@@ -136,30 +136,38 @@ diff -ruN -x tests -x target a/Cargo.toml b/Cargo.toml
  [build-dependencies]
  cc = "1"
 diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
---- a/shim/shim.cpp	2026-11-30 18:06:59.477260876 +0000
-+++ b/shim/shim.cpp	2026-12-01 18:30:25.263366292 +0000
-@@ -8,7 +8,10 @@
+--- a/shim/shim.cpp	2026-12-03 07:36:27.844388996 +0000
++++ b/shim/shim.cpp	2026-12-03 07:36:27.846766668 +0000
+@@ -8,7 +8,16 @@
   * The library is loaded at runtime via dlopen — no compile-time linking needed.
   */
  
++#include <atomic>
 +#include <chrono>
++#include <condition_variable>
++#include <deque>
++#include <exception>
++#include <mutex>
++#include <cstdio>
 +#include <cstdlib>
  #include <cstring>
 +#include <thread>
  #include <dlfcn.h>
  #include <functional>
  #include <map>
-@@ -102,6 +105,9 @@
+@@ -102,6 +111,11 @@
  typedef int (*fn_send_message_to_printer)(void*, std::string, std::string, int, int);
  typedef int (*fn_start_subscribe)(void*, std::string);
  typedef int (*fn_start_print)(void*, PrintParams, OnUpdateStatusFn, WasCancelledFn, OnWaitFn);
 +typedef int (*fn_refresh_connection)(void*);
++typedef std::function<void(std::function<void()>)> QueueOnMainFn;
++typedef int (*fn_set_queue_on_main_fn)(void*, QueueOnMainFn);
 +typedef int (*fn_get_camera_url)(void*, std::string, std::function<void(std::string)>);
 +typedef void (*fn_install_device_cert)(void*, std::string, bool);
  
  // ---------------------------------------------------------------------------
  // Resolved function pointers
-@@ -133,6 +139,11 @@
+@@ -133,6 +147,12 @@
  static fn_send_message_to_printer   fp_send_msg_printer = nullptr;
  static fn_start_subscribe           fp_start_sub = nullptr;
  static fn_start_print               fp_start_print = nullptr;
@@ -167,11 +175,71 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
 +// symbol neither breaks the core 24 nor changes their resolved/expected counts.
 +static fn_get_camera_url            fp_get_camera_url = nullptr;
 +static fn_refresh_connection        fp_refresh_connection = nullptr;
++static fn_set_queue_on_main_fn      fp_set_queue_on_main = nullptr;
 +static fn_install_device_cert       fp_install_device_cert = nullptr;
  
  // ---------------------------------------------------------------------------
  // Helper
-@@ -192,6 +203,14 @@
+@@ -156,6 +176,58 @@
+ // extern "C" API for Rust
+ // ---------------------------------------------------------------------------
+ 
++// ---------------------------------------------------------------------------
++// queue_on_main executor
++// ---------------------------------------------------------------------------
++// Studio runs these callbacks later on its UI thread. We run them on one
++// dedicated thread so the plugin's calling thread and our agent thread never
++// execute them inline.
++
++namespace {
++// Leaked on purpose: the detached worker may still wait on them at exit.
++std::mutex& g_q_mu = *new std::mutex;
++std::condition_variable& g_q_cv = *new std::condition_variable;
++std::deque<std::function<void()>>& g_q = *new std::deque<std::function<void()>>;
++bool g_q_started = false;
++std::atomic<long> g_q_ran{0};
++std::atomic<size_t> g_q_tid{0};
++
++void queue_worker() {
++    g_q_tid = std::hash<std::thread::id>()(std::this_thread::get_id());
++    for (;;) {
++        std::function<void()> fn;
++        {
++            std::unique_lock<std::mutex> lk(g_q_mu);
++            g_q_cv.wait(lk, [] { return !g_q.empty(); });
++            fn = std::move(g_q.front());
++            g_q.pop_front();
++        }
++        try {
++            if (fn) fn();
++        } catch (const std::exception& e) {
++            fprintf(stderr, "shim: queue_on_main callback threw: %s\n", e.what());
++        } catch (...) {
++            fprintf(stderr, "shim: queue_on_main callback threw\n");
++        }
++        if (g_q_ran.fetch_add(1) == 0) {
++            fprintf(stderr, "shim: queue_on_main first callback ran\n");
++        }
++    }
++}
++
++void queue_push(std::function<void()> fn) {
++    {
++        std::lock_guard<std::mutex> lk(g_q_mu);
++        if (!g_q_started) {
++            g_q_started = true;
++            std::thread(queue_worker).detach();
++        }
++        g_q.push_back(std::move(fn));
++    }
++    g_q_cv.notify_one();
++}
++}  // namespace
++
+ extern "C" {
+ 
+ int bambu_shim_load(const char* lib_path) {
+@@ -192,6 +264,16 @@
      fp_start_sub       = load_fn<fn_start_subscribe>("bambu_network_start_subscribe");
      fp_start_print     = load_fn<fn_start_print>("bambu_network_start_print");
  
@@ -180,13 +248,15 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
 +        dlsym(g_lib, "bambu_network_get_camera_url"));
 +    fp_refresh_connection = reinterpret_cast<fn_refresh_connection>(
 +        dlsym(g_lib, "bambu_network_refresh_connection"));
++    fp_set_queue_on_main = reinterpret_cast<fn_set_queue_on_main_fn>(
++        dlsym(g_lib, "bambu_network_set_queue_on_main_fn"));
 +    fp_install_device_cert = reinterpret_cast<fn_install_device_cert>(
 +        dlsym(g_lib, "bambu_network_install_device_cert"));
 +
      // All core functions must resolve — fail early rather than segfault later.
      if (!fp_create_agent || !fp_destroy_agent || !fp_change_user ||
          !fp_connect_server || !fp_start || !fp_set_machine ||
-@@ -204,6 +223,28 @@
+@@ -204,6 +286,47 @@
      return 0;
  }
  
@@ -208,6 +278,25 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
 +    return fp_refresh_connection(agent);
 +}
 +
++/// Registers the executor with the plugin. Returns -1 if the symbol is not available.
++int bambu_shim_set_queue_on_main(void* agent) {
++    if (!fp_set_queue_on_main) return -1;
++    return fp_set_queue_on_main(agent, QueueOnMainFn(queue_push));
++}
++
++long bambu_shim_queue_on_main_ran_count() {
++    return g_q_ran.load();
++}
++
++/// Test hook: run cb(ctx) on the executor thread.
++void bambu_shim_test_queue_push(void (*cb)(void*), void* ctx) {
++    queue_push([cb, ctx] { cb(ctx); });
++}
++
++int bambu_shim_has_queue_on_main() {
++    return fp_set_queue_on_main ? 1 : 0;
++}
++
 +int bambu_shim_has_camera_url() {
 +    return fp_get_camera_url ? 1 : 0;
 +}
@@ -215,7 +304,7 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
  int bambu_shim_resolved_count() {
      return g_resolved_count;
  }
-@@ -462,6 +503,10 @@
+@@ -462,6 +585,10 @@
      int         task_record_timelapse;
      int         task_use_ams;
      const char* task_bed_type;
@@ -226,7 +315,7 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
  };
  
  // Print progress callback: (stage, code, msg, ctx)
-@@ -522,11 +567,11 @@
+@@ -522,11 +649,11 @@
      params.task_use_ams          = p->task_use_ams != 0;
      params.task_bed_type         = p->task_bed_type ? p->task_bed_type : "auto";
      params.extra_options         = "";
@@ -242,7 +331,7 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
      params.try_emmc_print         = false;
  
      // Track result
-@@ -551,4 +596,310 @@
+@@ -551,4 +678,310 @@
      return 0;
  }
  
@@ -554,9 +643,9 @@ diff -ruN -x tests -x target a/shim/shim.cpp b/shim/shim.cpp
 +
  } // extern "C"
 diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
---- a/src/agent.rs	2026-11-30 18:06:59.477299007 +0000
-+++ b/src/agent.rs	2026-12-01 18:30:25.266608397 +0000
-@@ -45,6 +45,24 @@
+--- a/src/agent.rs	2026-12-03 07:36:27.844445404 +0000
++++ b/src/agent.rs	2026-12-03 07:36:27.846863733 +0000
+@@ -45,6 +45,33 @@
      pub timelapse: bool,
      #[serde(default = "default_true")]
      pub use_ams: bool,
@@ -576,12 +665,21 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
 +    pub ext_change_assist: bool,
 +}
 +
++/// BambuStudio publishes "pushing" requests (pushall, start) at QoS 0 and print commands at QoS 1.
++/// Live 2026-12-01: a QoS 1 pushall waited for its PUBACK while the plugin stopped reading MQTT.
++fn qos_for(json: &str) -> i32 {
++    match serde_json::from_str::<serde_json::Value>(json) {
++        Ok(v) if v.get("pushing").is_some() => 0,
++        _ => 1,
++    }
++}
++
 +fn default_bed_type() -> String {
 +    "auto".into()
  }
  
  fn default_project_name() -> String {
-@@ -237,6 +255,17 @@
+@@ -237,6 +264,23 @@
          } else {
              eprintln!("shim: resolved all {resolved}/{expected} symbols");
          }
@@ -596,10 +694,49 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
 +        } else {
 +            eprintln!("warning: optional symbol bambu_network_refresh_connection NOT found; connection refresh disabled");
 +        }
++
++        if unsafe { ffi::bambu_shim_has_queue_on_main() } != 0 {
++            eprintln!("shim: optional symbol bambu_network_set_queue_on_main_fn resolved");
++        } else {
++            eprintln!("warning: optional symbol bambu_network_set_queue_on_main_fn NOT found");
++        }
  
          // Set SSL cert env vars (same as C++ bridge) — needed for uploads
          if std::env::var("CURL_CA_BUNDLE").is_err() {
-@@ -321,7 +350,7 @@
+@@ -277,18 +321,15 @@
+         let cert_name = CString::new("slicer_base64.cer").expect("literal contains no NUL");
+         let country = CString::new("US").expect("literal contains no NUL");
+ 
++        // Same order as Bambu Studio: all callbacks are set before start().
+         unsafe {
+             ffi::bambu_shim_init_log(self.agent);
+             ffi::bambu_shim_set_config_dir(self.agent, config_dir.as_ptr());
+             ffi::bambu_shim_set_cert_file(self.agent, cert_dir.as_ptr(), cert_name.as_ptr());
+-            ffi::bambu_shim_set_country_code(self.agent, country.as_ptr());
+-            ffi::bambu_shim_start(self.agent);
+         }
+ 
+-        // Set HTTP headers (BambuStudio slicer identity)
+         self.set_http_headers()?;
+ 
+-        // Register callbacks
+         let ctx = &*self.state as *const CallbackState as *mut c_void;
+         unsafe {
+             ffi::bambu_shim_set_on_server_connected_fn(
+@@ -313,6 +354,12 @@
+                 callbacks::on_subscribe_failure,
+                 ctx,
+             );
++
++            let ret = ffi::bambu_shim_set_queue_on_main(self.agent);
++            tracing::info!(ret, "set_queue_on_main");
++
++            ffi::bambu_shim_set_country_code(self.agent, country.as_ptr());
++            ffi::bambu_shim_start(self.agent);
+         }
+ 
+         Ok(())
+@@ -321,7 +368,7 @@
      /// Generate a stable UUID device ID from the machine hostname.
      /// This mimics BambuStudio's slicer_uuid — a persistent identifier
      /// that the cloud API requires for request signing.
@@ -608,13 +745,24 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          // Use UUID v5 (SHA-1) with the DNS namespace and hostname
          // to produce a deterministic, stable ID per machine.
          let host = hostname::get()
-@@ -512,19 +541,27 @@
+@@ -503,7 +550,7 @@
+         Ok(())
+     }
+ 
+-    /// Send an MQTT message to a device via cloud (QoS 1).
++    /// Send an MQTT message to a device via cloud (QoS from `qos_for`).
+     ///
+     /// Uses `send_message` (cloud path) matching BambuStudio's
+     /// `cloud_publish_json`.  Falls back to `send_message_to_printer`
+@@ -511,20 +558,28 @@
+     pub fn send_message(&self, device_id: &str, json: &str) -> Result<i32, String> {
          let dev = to_cstring(device_id)?;
          let msg = to_cstring(json)?;
-         // QoS 1 — BambuStudio sends all print commands at QoS 1
+-        // QoS 1 — BambuStudio sends all print commands at QoS 1
 -        let mut ret =
 -            unsafe { ffi::bambu_shim_send_message(self.agent, dev.as_ptr(), msg.as_ptr(), 1) };
-+        let send = || unsafe { ffi::bambu_shim_send_message(self.agent, dev.as_ptr(), msg.as_ptr(), 1) };
++        let qos = qos_for(json);
++        let send = || unsafe { ffi::bambu_shim_send_message(self.agent, dev.as_ptr(), msg.as_ptr(), qos) };
 +        let mut ret = send();
 +        // -4 (SEND_MSG_FAILED): the plugin cannot sign control commands until the device cert is
 +        // installed. BambuStudio installs it after connecting; do the same and retry.
@@ -646,7 +794,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          }
          Ok(ret)
      }
-@@ -551,7 +588,7 @@
+@@ -551,7 +606,7 @@
          let ams_mapping_info = CString::new("").expect("literal contains no NUL");
          let connection_type = CString::new("cloud").expect("literal contains no NUL");
          let print_type = CString::new("from_normal").expect("literal contains no NUL");
@@ -655,7 +803,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
  
          let shim_params = ffi::ShimPrintParams {
              dev_id: dev_id.as_ptr(),
-@@ -570,10 +607,14 @@
+@@ -570,10 +625,14 @@
              task_bed_leveling: if params.bed_leveling { 1 } else { 0 },
              task_flow_cali: if params.flow_cali { 1 } else { 0 },
              task_vibration_cali: if params.vibration_cali { 1 } else { 0 },
@@ -671,7 +819,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          };
  
          let mut result = ffi::ShimPrintResult {
-@@ -652,6 +693,26 @@
+@@ -652,6 +711,26 @@
          &self.state
      }
  
@@ -698,7 +846,29 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
      /// Raw agent pointer for direct FFI calls.
      pub fn agent_ptr(&self) -> *mut c_void {
          self.agent
-@@ -785,6 +846,24 @@
+@@ -685,6 +764,21 @@
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn queue_on_main_runs_callback_on_executor_thread() {
++        extern "C" fn cb(ctx: *mut c_void) {
++            let tx = unsafe { &*(ctx as *const std::sync::mpsc::Sender<std::thread::ThreadId>) };
++            let _ = tx.send(std::thread::current().id());
++        }
++        let (tx, rx) = std::sync::mpsc::channel::<std::thread::ThreadId>();
++        unsafe { ffi::bambu_shim_test_queue_push(cb, &tx as *const _ as *mut c_void) };
++        let tid = rx
++            .recv_timeout(std::time::Duration::from_secs(5))
++            .expect("callback did not run");
++        assert_ne!(tid, std::thread::current().id());
++        assert!(unsafe { ffi::bambu_shim_queue_on_main_ran_count() } >= 1);
++    }
++
+     use super::*;
+ 
+     #[test]
+@@ -785,6 +879,24 @@
      }
  
      #[test]
@@ -723,7 +893,7 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
      fn print_request_deserialize_full() {
          let json = r#"{
              "device_id": "DEV1",
-@@ -822,6 +901,12 @@
+@@ -822,6 +934,12 @@
              vibration_cali: true,
              timelapse: false,
              use_ams: true,
@@ -736,9 +906,23 @@ diff -ruN -x tests -x target a/src/agent.rs b/src/agent.rs
          };
          let json = serde_json::to_string(&req).unwrap();
          let req2: PrintRequest = serde_json::from_str(&json).unwrap();
+@@ -867,6 +985,13 @@
+     }
+ 
+     #[test]
++    fn qos_is_0_for_pushing_and_1_for_commands() {
++        assert_eq!(qos_for(r#"{"pushing":{"command":"pushall","sequence_id":"0"}}"#), 0);
++        assert_eq!(qos_for(r#"{"print":{"command":"pause","sequence_id":"0"}}"#), 1);
++        assert_eq!(qos_for("not json"), 1);
++    }
++
++    #[test]
+     fn to_cstring_valid() {
+         let result = super::to_cstring("hello");
+         assert!(result.is_ok());
 diff -ruN -x tests -x target a/src/callbacks.rs b/src/callbacks.rs
---- a/src/callbacks.rs	2026-11-30 18:06:59.477358248 +0000
-+++ b/src/callbacks.rs	2026-11-30 18:07:20.701514197 +0000
+--- a/src/callbacks.rs	2026-12-03 07:36:27.844546454 +0000
++++ b/src/callbacks.rs	2026-12-03 07:36:27.846914913 +0000
 @@ -5,8 +5,15 @@
  
  use std::ffi::CStr;
@@ -783,7 +967,7 @@ diff -ruN -x tests -x target a/src/callbacks.rs b/src/callbacks.rs
          dev_id: dev,
 diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 --- a/src/camera.rs	1970-01-01 00:00:00.000000000 +0000
-+++ b/src/camera.rs	2026-12-01 06:47:35.558532383 +0000
++++ b/src/camera.rs	2026-12-03 07:36:27.846930069 +0000
 @@ -0,0 +1,1512 @@
 +//! Camera support: mint a Bambu camera URL and grab one still frame.
 +//!
@@ -2298,8 +2482,8 @@ diff -ruN -x tests -x target a/src/camera.rs b/src/camera.rs
 +    }
 +}
 diff -ruN -x tests -x target a/src/ffi.rs b/src/ffi.rs
---- a/src/ffi.rs	2026-11-30 18:06:59.477457725 +0000
-+++ b/src/ffi.rs	2026-12-01 18:30:25.266357988 +0000
+--- a/src/ffi.rs	2026-12-03 07:36:27.844602081 +0000
++++ b/src/ffi.rs	2026-12-03 07:36:27.847183471 +0000
 @@ -28,6 +28,10 @@
      pub task_record_timelapse: c_int,
      pub task_use_ams: c_int,
@@ -2311,7 +2495,7 @@ diff -ruN -x tests -x target a/src/ffi.rs b/src/ffi.rs
  }
  
  #[repr(C)]
-@@ -49,7 +53,67 @@
+@@ -49,7 +53,73 @@
  pub type OnHttpErrorFn = extern "C" fn(code: c_uint, body: *const c_char, ctx: *mut c_void);
  pub type OnSubscribeFailureFn = extern "C" fn(topic: *const c_char, ctx: *mut c_void);
  
@@ -2344,6 +2528,12 @@ diff -ruN -x tests -x target a/src/ffi.rs b/src/ffi.rs
 +    // Camera (optional symbol, see bambu_shim_has_camera_url)
 +    pub fn bambu_shim_has_camera_url() -> c_int;
 +    pub fn bambu_shim_has_refresh_connection() -> c_int;
++    pub fn bambu_shim_has_queue_on_main() -> c_int;
++    pub fn bambu_shim_set_queue_on_main(agent: *mut c_void) -> c_int;
++    #[allow(dead_code)]
++    pub fn bambu_shim_queue_on_main_ran_count() -> std::os::raw::c_long;
++    #[allow(dead_code)]
++    pub fn bambu_shim_test_queue_push(cb: extern "C" fn(*mut c_void), ctx: *mut c_void);
 +    pub fn bambu_shim_refresh_connection(agent: *mut c_void) -> c_int;
 +    pub fn bambu_shim_install_device_cert(agent: *mut c_void, dev_id: *const c_char, lan_only: c_int) -> c_int;
 +    pub fn shim_get_camera_url(
@@ -2380,8 +2570,8 @@ diff -ruN -x tests -x target a/src/ffi.rs b/src/ffi.rs
      pub fn bambu_shim_load(lib_path: *const c_char) -> c_int;
      pub fn bambu_shim_load_error() -> *const c_char;
 diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
---- a/src/handle.rs	2026-11-30 18:06:59.477386128 +0000
-+++ b/src/handle.rs	2026-12-01 18:30:29.395675886 +0000
+--- a/src/handle.rs	2026-12-03 07:36:27.844859587 +0000
++++ b/src/handle.rs	2026-12-03 07:36:27.847003418 +0000
 @@ -6,14 +6,62 @@
  //! oneshot channels. This avoids blocking the tokio runtime and eliminates
  //! lock contention — `/health` and `/ping` never wait for long MQTT queries.
@@ -2595,8 +2785,8 @@ diff -ruN -x tests -x target a/src/handle.rs b/src/handle.rs
          let result = handle.start_print(req).await;
          assert!(result.is_err());
 diff -ruN -x tests -x target a/src/main.rs b/src/main.rs
---- a/src/main.rs	2026-11-30 18:06:59.477401432 +0000
-+++ b/src/main.rs	2026-12-01 06:48:07.647950466 +0000
+--- a/src/main.rs	2026-12-03 07:36:27.844884143 +0000
++++ b/src/main.rs	2026-12-03 07:36:27.847019270 +0000
 @@ -4,6 +4,7 @@
  //! Phase 2: `daemon` subcommand — axum HTTP API on localhost
  
@@ -2688,8 +2878,8 @@ diff -ruN -x tests -x target a/src/main.rs b/src/main.rs
  
              // Pre-subscribe to all configured printers so the cache is warm
 diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
---- a/src/server.rs	2026-11-30 18:06:59.477418684 +0000
-+++ b/src/server.rs	2026-11-30 20:30:41.646648568 +0000
+--- a/src/server.rs	2026-12-03 07:36:27.844980984 +0000
++++ b/src/server.rs	2026-12-03 07:36:27.847060217 +0000
 @@ -11,6 +11,9 @@
  //!   GET  /status/:device_id — cached printer status (instant) or live query
  //!   GET  /ams/:device_id    — AMS tray info extracted from cached status
@@ -2727,7 +2917,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
  }
  
  #[derive(Serialize, Deserialize)]
-@@ -161,9 +170,35 @@
+@@ -161,9 +170,59 @@
          bridge_version: env!("CARGO_PKG_VERSION").into(),
          api_version: API_VERSION,
          plugin_version: state.plugin_version.clone(),
@@ -2735,20 +2925,29 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      })
  }
  
-+/// A subscribed device that sent nothing for this long is subscribed again.
++/// A subscribed device that sent nothing for this long is subscribed again, in the background.
 +const STALE_RESUBSCRIBE: Duration = Duration::from_secs(180);
++const RESUBSCRIBE_INTERVAL: Duration = Duration::from_secs(600);
 +const PUSHALL_INTERVAL: Duration = Duration::from_secs(60);
-+static LAST_PUSHALL: std::sync::Mutex<Option<HashMap<String, Instant>>> = std::sync::Mutex::new(None);
++type Throttle = std::sync::Mutex<Option<HashMap<String, Instant>>>;
++static LAST_PUSHALL: Throttle = std::sync::Mutex::new(None);
++static LAST_RESUBSCRIBE: Throttle = std::sync::Mutex::new(None);
++
++/// True at most once per `every` for each key.
++fn due(slot: &Throttle, key: &str, every: Duration) -> bool {
++    let mut last = slot.lock().unwrap();
++    let last = last.get_or_insert_with(HashMap::new);
++    if last.get(key).is_some_and(|t| t.elapsed() < every) {
++        return false;
++    }
++    last.insert(key.to_string(), Instant::now());
++    true
++}
 +
 +/// Send a pushall without a new subscribe, at most once per `PUSHALL_INTERVAL` per device.
 +fn request_pushall(state: &SharedState, device_id: &str) {
-+    {
-+        let mut last = LAST_PUSHALL.lock().unwrap();
-+        let last = last.get_or_insert_with(HashMap::new);
-+        if last.get(device_id).is_some_and(|t| t.elapsed() < PUSHALL_INTERVAL) {
-+            return;
-+        }
-+        last.insert(device_id.to_string(), Instant::now());
++    if !due(&LAST_PUSHALL, device_id, PUSHALL_INTERVAL) {
++        return;
 +    }
 +    let handle = state.handle.clone();
 +    let dev = device_id.to_string();
@@ -2760,31 +2959,62 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
 +    });
 +}
 +
++/// Subscribe again off the request path, at most once per `RESUBSCRIBE_INTERVAL` per device. The call waits its
++/// full timeout when the printer is off, and the agent thread serves nothing else meanwhile.
++fn request_resubscribe(state: &SharedState, device_id: &str) {
++    if !due(&LAST_RESUBSCRIBE, device_id, RESUBSCRIBE_INTERVAL) {
++        return;
++    }
++    let handle = state.handle.clone();
++    let dev = device_id.to_string();
++    tokio::spawn(async move {
++        if let Err(e) = handle.subscribe_and_pushall(dev.clone(), Duration::from_secs(10)).await {
++            tracing::warn!(device_id = %dev, error = %e, "subscribe again failed");
++        }
++    });
++}
++
  async fn get_status(
      State(state): State<SharedState>,
      Path(device_id): Path<String>,
-@@ -179,12 +214,14 @@
+@@ -178,15 +237,28 @@
+ 
      {
          let cache = state.cache.read().unwrap();
-         if let Some(cached) = cache.get(&device_id) {
+-        if let Some(cached) = cache.get(&device_id) {
 -            let max_age = if is_subscribed {
 -                Duration::from_secs(10)
 -            } else {
 -                Duration::from_secs(30)
 -            };
 -            if cached.updated_at.elapsed() < max_age {
-+            let age = cached.updated_at.elapsed();
+-                return Ok(Json(cached.payload.clone()));
++        let cached = cache.get(&device_id);
++        let age = cached.map(|c| c.updated_at.elapsed());
++        if let (Some(c), Some(age)) = (cached, age) {
 +            if age < Duration::from_secs(10) || (!is_subscribed && age < Duration::from_secs(30)) {
-+                return Ok(Json(cached.payload.clone()));
++                return Ok(Json(c.payload.clone()));
 +            }
-+            // Live 2026-11-30: the H2S reports only every 10-20 s while printing, so each poll re-subscribed,
-+            // and a plugin subscribe call hung the agent thread after some minutes. Ask for a report instead.
-+            if is_subscribed && age < STALE_RESUBSCRIBE {
-+                request_pushall(&state, &device_id);
-                 return Ok(Json(cached.payload.clone()));
++        }
++        if is_subscribed {
++            // Live 2026-12-03: with the printer off, each poll subscribed here and the call waited its full 10 s
++            // while holding the agent thread. The H2S also reports only every 10-20 s while printing, so ask for a
++            // report and answer from the cache or at once with 504; the cache updater stores the reply.
++            request_pushall(&state, &device_id);
++            if let (Some(c), Some(age)) = (cached, age) {
++                if age < STALE_RESUBSCRIBE {
++                    return Ok(Json(c.payload.clone()));
++                }
              }
++            request_resubscribe(&state, &device_id);
++            return Err(err(
++                StatusCode::GATEWAY_TIMEOUT,
++                format!("no status received from {device_id}"),
++            ));
          }
-@@ -365,6 +402,32 @@
+     }
+ 
+@@ -365,6 +437,32 @@
      })))
  }
  
@@ -2817,7 +3047,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
  /// POST /print — multipart upload
  ///
  /// Fields:
-@@ -529,7 +592,7 @@
+@@ -529,7 +627,7 @@
  }
  
  /// Get printer status for AMS tray parsing. Checks cache first, then does a live query.
@@ -2826,7 +3056,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      state: &SharedState,
      device_id: &str,
  ) -> Option<serde_json::Value> {
-@@ -594,30 +657,93 @@
+@@ -594,30 +692,93 @@
  // Background cache updater
  // ---------------------------------------------------------------------------
  
@@ -2922,7 +3152,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
              // Group messages by device_id, keep the best (largest) per device
              let mut best_per_device: HashMap<String, &crate::callbacks::MqttMessage> =
                  HashMap::new();
-@@ -706,6 +832,7 @@
+@@ -706,6 +867,7 @@
              .collect(),
          started_at: Instant::now(),
          plugin_version: "02.05.00.00".into(),
@@ -2930,7 +3160,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      });
      state
  }
-@@ -733,9 +860,15 @@
+@@ -733,9 +895,15 @@
          .route("/printers", get(list_printers))
          .route("/status/:device_id", get(get_status))
          .route("/ams/:device_id", get(get_ams))
@@ -2946,7 +3176,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
          .with_state(state)
  }
  
-@@ -747,6 +880,36 @@
+@@ -747,6 +915,36 @@
  mod tests {
      use super::*;
  
@@ -2983,7 +3213,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      fn sample_status() -> serde_json::Value {
          serde_json::json!({
              "print": {
-@@ -798,6 +961,35 @@
+@@ -798,6 +996,97 @@
          assert_eq!(body.cached_devices, vec!["DEV001"]);
      }
  
@@ -3016,10 +3246,72 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
 +        assert_eq!(pushalls, 1, "pushall is rate limited");
 +    }
 +
++    // Live 2026-12-03: the printer was off. Every /status subscribed in the request and held the agent thread for
++    // 10 s, and the queued drains and pushalls waited behind it. The agent receiver here never answers.
++    async fn silent_state(dev: &str, age_secs: Option<u64>) -> (axum_test::TestServer, tokio::sync::mpsc::Receiver<crate::handle::AgentCommand>) {
++        let (handle, rx) = crate::handle::test_handle_with_receiver();
++        let base = mock_state(HashMap::new());
++        let cache = age_secs.map(|a| (dev.to_string(), DeviceStatus { payload: sample_status(), updated_at: Instant::now() - Duration::from_secs(a) }));
++        let state = Arc::new(AppState { handle, cache: RwLock::new(cache.into_iter().collect()),
++            subscribed_devices: RwLock::new([dev.to_string()].into_iter().collect()), printers: Vec::new(),
++            started_at: Instant::now(), plugin_version: base.plugin_version.clone(), camera: Default::default() });
++        (axum_test::TestServer::new(router(state)).unwrap(), rx)
++    }
++
++    async fn status_at_once(server: &axum_test::TestServer, dev: &str) -> axum_test::TestResponse {
++        tokio::time::timeout(Duration::from_secs(2), server.get(&format!("/status/{dev}"))).await
++            .expect("status waited for the agent thread")
++    }
++
++    #[tokio::test]
++    async fn silent_printer_without_a_cache_answers_504_at_once_and_does_not_subscribe_in_the_request() {
++        use crate::handle::AgentCommand;
++        let (server, mut rx) = silent_state("DEVOFF1", None).await;
++        status_at_once(&server, "DEVOFF1").await.assert_status(StatusCode::GATEWAY_TIMEOUT);
++        let mut subscribes = 0;
++        while let Ok(Some(cmd)) = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
++            if let AgentCommand::SubscribeAndPushall { reply, .. } = cmd { subscribes += 1; let _ = reply.send(Ok(())); }
++        }
++        // One background subscribe is fine; the request itself must not wait for it.
++        assert!(subscribes <= 1, "subscribes = {subscribes}");
++    }
++
++    #[tokio::test]
++    async fn status_older_than_the_resubscribe_age_answers_504_at_once() {
++        let (server, _rx) = silent_state("DEVOFF2", Some(200)).await;
++        status_at_once(&server, "DEVOFF2").await.assert_status(StatusCode::GATEWAY_TIMEOUT);
++    }
++
++    #[tokio::test]
++    async fn status_between_10_and_180_s_old_is_served_from_the_cache() {
++        let (server, _rx) = silent_state("DEVOFF3", Some(60)).await;
++        let resp = status_at_once(&server, "DEVOFF3").await;
++        resp.assert_status_ok();
++        assert_eq!(resp.json::<serde_json::Value>()["print"]["gcode_state"], "RUNNING");
++    }
++
++    #[tokio::test]
++    async fn a_silent_printer_is_subscribed_again_in_the_background_once_per_interval() {
++        use crate::handle::AgentCommand;
++        let (server, mut rx) = silent_state("DEVOFF4", Some(200)).await;
++        for _ in 0..3 {
++            status_at_once(&server, "DEVOFF4").await.assert_status(StatusCode::GATEWAY_TIMEOUT);
++        }
++        let mut subscribes = 0;
++        while let Ok(Some(cmd)) = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
++            match cmd {
++                AgentCommand::SubscribeAndPushall { reply, .. } => { subscribes += 1; let _ = reply.send(Ok(())); }
++                AgentCommand::SendMessage { reply, .. } => { let _ = reply.send(Ok(0)); }
++                _ => {}
++            }
++        }
++        assert_eq!(subscribes, 1);
++    }
++
      #[tokio::test]
      async fn status_returns_cached() {
          let mut devices = HashMap::new();
-@@ -995,6 +1187,15 @@
+@@ -995,6 +1284,15 @@
      }
  
      #[tokio::test]
@@ -3035,7 +3327,7 @@ diff -ruN -x tests -x target a/src/server.rs b/src/server.rs
      async fn nonexistent_route_returns_404() {
          let state = mock_state(HashMap::new());
          let app = router(state);
-@@ -1028,3 +1229,19 @@
+@@ -1028,3 +1326,19 @@
          assert_eq!(body["print"]["mc_percent"], 0);
      }
  }

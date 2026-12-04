@@ -4,7 +4,7 @@ import { api } from '../api.js';
 import { h, clear, icon, btn, pill, empty, field, attempt, dateTime, money, loading, durSec, toast, staleNote } from '../util.js';
 import * as D from './detail.js';
 import { stepsView } from './progress.js';
-import { WAITING, STATE, jobRow, startCard, confirmCancel, cancelledText } from './jobrow.js';
+import { WAITING, stateOf, jobRow, clearRow, startCard, confirmCancel, cancelledText } from './jobrow.js';
 
 export async function mount(ctx, root, parts = []) {
   if (parts[0]) return detailView(ctx, root, decodeURIComponent(parts[0]));
@@ -17,7 +17,8 @@ export async function mount(ctx, root, parts = []) {
     h('div', { class: 'row' }, btn([icon('plus', 18), 'New print'], () => ctx.go('#/new'), 'primary'))), h('div', { class: 'stale-host' }, staleNote(), list));
 
   const label = (target) => (target === 'any' ? 'Any compatible printer' : names[target] || target);
-  const row = (j, group, idx) => jobRow(j, { ctx, printers, jobs: data.jobs, refresh, group, idx, order: state, list });
+  const rowOpts = (group, idx) => ({ ctx, printers, jobs: data.jobs, plates: data.plates, refresh, group, idx, order: state, list });
+  const row = (j, group, idx) => jobRow(j, rowOpts(group, idx));
 
   function draw() {
     if (!data) return;
@@ -35,7 +36,7 @@ export async function mount(ctx, root, parts = []) {
     for (const t of order) {
       const g = groups.get(t), waitingOnly = g.filter((j) => j.state === 'queued');
       out.push(h('section', { class: 'group' }, h('h3', null, label(t), pill(String(g.length))),
-        g.map((j) => row(j, waitingOnly, waitingOnly.indexOf(j)))));
+        g.map((j) => [clearRow(j, rowOpts(waitingOnly, waitingOnly.indexOf(j))), row(j, waitingOnly, waitingOnly.indexOf(j))])));
     }
     clear(list, out.length ? out : empty('The queue is empty. Slice something under New print.'));
   }
@@ -44,7 +45,7 @@ export async function mount(ctx, root, parts = []) {
     try {
       const [q, ps] = await Promise.all([api.queue(), api.printers()]);
       names = Object.fromEntries(ps.map((p) => [p.serial, p.name]));
-      const sig = JSON.stringify([q.jobs, names, ps.map((p) => [p.serial, p.model, p.nozzle?.diameter, p.start_job, p.start])]);
+      const sig = JSON.stringify([q.jobs, q.plates, names, ps.map((p) => [p.serial, p.model, p.nozzle?.diameter, p.start_job, p.start])]);
       if (sig === last || state.dragging || document.querySelector('dialog[open]')) return;
       last = sig; data = q; printers = ps; draw();
     } catch (e) { if (!data) clear(list, empty('Could not load the queue: ' + e.message)); }
@@ -82,7 +83,7 @@ async function detailView(ctx, root, id) {
   }
 
   function draw() {
-    const j = job, [stl, cls] = STATE[j.state] || [j.state, ''];
+    const j = job, [stl, cls] = stateOf(j);
     const waiting = WAITING.includes(j.state), admin = isAdminFor(j), own = j.owner_user_id === ctx.me.user_id;
     const editable = waiting && j.kind !== 'dry' && (admin || own);
     const name = h('input', { type: 'text', maxlength: 80, value: j.name, oninput: () => (dirty = true) });
@@ -118,7 +119,7 @@ async function detailView(ctx, root, id) {
         editable ? D.card('Change this job', h('div', { class: 'form' }, field('Name', name), admin && field('Target printer', target)), opts.node, h('div', null, save)) : optCard,
         waiting && j.kind !== 'dry' && changesCard(j, admin, own),
         start && D.card('Starting the print', stepsView(start)),
-        sliceCard, D.previewCard(j.kind !== 'dry' && j.file && j.id)],
+        sliceCard, D.previewCard(j.kind !== 'dry' && j.file && j.id, j.placement)],
       actions: [
         source && btn('Reslice', () => D.reslice(ctx, j, source), 'primary'),
         j.state === 'pending_approval' && admin && btn('Approve', act('approve', 'Approved'), 'primary'),

@@ -115,7 +115,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/design-user-service/my/preference":
             return self.reply(200, {"uid": 4242, "name": "Tester"})
         if self.path == "/v1/iot-service/api/user/bind":
-            return self.reply(200, {"devices": devices(email)})
+            if self.server.bind_fail:
+                return self.reply(500, {})
+            return self.reply(200, {"devices": [dict(d, online=False) if d["dev_id"] in self.server.offline else d for d in devices(email)]})
         if urlsplit(self.path).path == FILAMENT:
             self.server.filament_calls.append((self.path, email))
             q = parse_qs(urlsplit(self.path).query)
@@ -171,6 +173,7 @@ def start():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.calls, server.issued, server.tokens, server.owner = [], [], {}, {}
     server.login_delay = 0  # seconds the login endpoint waits before it answers
+    server.offline, server.bind_fail = set(), False  # serials the device list reports offline; the list answers HTTP 500
     server.task_calls, server.filament_calls, server.filaments, server.list_shape = [], [], {}, "hits"
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server

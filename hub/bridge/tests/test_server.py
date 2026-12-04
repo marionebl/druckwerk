@@ -1075,6 +1075,25 @@ class CameraRestartTest(unittest.TestCase):
         self.assertEqual(self.s.logtext().count("restarting daemon"), 1)
         self.assertIn("camera timeout probe: no status in 2s, restarting", self.s.logtext())
 
+    def test_b2_printer_offline_in_the_cloud_is_neither_probed_nor_restarted(self):
+        """Live 2026-12-03: the printer was switched off. It sends no status, which looked like a stalled plugin."""
+        open(self.ignore, "w").close()
+        self.cloud.offline = {"SERIAL001"}
+        self.assertEqual(self.snap()[0], 502)
+        self.assertTrue(wait_for(lambda: "offline in the printer cloud" in self.s.logtext(), 5), self.s.logtext())
+        time.sleep(3)
+        self.assertEqual((count(self.starts), self.pushalls()), (1, []))
+        self.assertNotIn("restarting daemon", self.s.logtext())
+        self.assertEqual(self.snap()[0], 502)  # the next timeout is ignored for the backoff time
+        time.sleep(1)
+        self.assertEqual(self.s.logtext().count("offline in the printer cloud"), 1)
+
+    def test_b3_a_cloud_that_cannot_say_does_not_stop_the_restart(self):
+        open(self.ignore, "w").close()
+        self.cloud.bind_fail = True
+        self.assertEqual(self.snap()[0], 502)
+        self.assertTrue(wait_for(lambda: count(self.starts) == 2, 10))
+
     def test_c_restart_waits_while_a_print_upload_is_in_flight(self):
         open(self.ignore, "w").close()
         result = []
@@ -1134,6 +1153,8 @@ class CameraGraceTest(CameraRestartTest):
 
     test_a_idle_printer_that_answers_the_probe_is_not_restarted = None
     test_b_silent_printer_restarts_once_then_waits_for_the_backoff = None
+    test_b2_printer_offline_in_the_cloud_is_neither_probed_nor_restarted = None
+    test_b3_a_cloud_that_cannot_say_does_not_stop_the_restart = None
     test_c_restart_waits_while_a_print_upload_is_in_flight = None
     test_d_second_snapshot_within_30_s_comes_from_the_cache = None
     test_e_fresh_snapshot_skips_the_cache = None

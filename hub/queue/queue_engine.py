@@ -9,6 +9,7 @@ stop_print(serial) -> any (optional)        stops the print on the printer; rais
 get_trays(serial) -> [{"type": "PLA", "colour": "#RRGGBB"}]   loaded AMS trays
 get_bed(job) -> "Textured PEI Plate" | None (optional)   the build plate a job is sliced for; None never blocks a start
 get_nozzle(serial) -> "0.4" | None (optional)   installed nozzle diameter in mm; None when unknown, which never blocks a start
+planner (optional, hub/plate_plan.py): where a print sits on the plate beside parts of earlier prints
 dry (optional): start(serial, {"ams_id", "temp", "hours", "filament"}) and stop(serial, ams_id) raise on refusal;
     state(serial, ams_id) -> {"active": bool, "left_min": int} | None (None: unknown)
 """
@@ -90,8 +91,9 @@ def _tray_ok(v):
 class Queue:
     def __init__(self, registry, data_dir, get_state, call_service, get_trays=None,
                  clock=time.time, start_timeout=START_TIMEOUT, job_allowed=None, dry=None, send_print=None, get_nozzle=None, get_bed=None, get_requests=None,
-                 get_start_state=None, on_drop=None, has_file=None, busy_until=None, set_speed=None, stop_print=None, detect_plate=None):
+                 get_start_state=None, on_drop=None, has_file=None, busy_until=None, set_speed=None, stop_print=None, planner=None, detect_plate=None):
         self.registry = registry
+        self.planner = planner
         self.path = os.path.join(data_dir, "queue.json")
         self.get_state, self.call_service = get_state, call_service
         self.get_start_state = get_start_state or get_state
@@ -149,9 +151,15 @@ class Queue:
                 pass
 
     def _finish(self, job, state, error=None):
+        before = job["state"]
         job.update(state=state, error=error, finished_at=self.clock())
         self.jobs.remove(job)
         self.history.append(job)  # its files stay until it leaves the history: a cancelled job can be retried
+        if self.planner and job.get("kind") != "dry":
+            try:
+                self.planner.finished(job, before)
+            except Exception:  # noqa: BLE001 - the plate bookkeeping must not stop the queue
+                log.exception("plate state after %s", job["id"])
 
     # -- jobs --
     def add(self, file, source="", target="any", model="", filaments=None, options=None,
@@ -297,7 +305,10 @@ class Queue:
                 self._save()
                 return job
             if job["state"] == "sending":
-                raise QueueError("the file is still being sent to the printer; cancel again when the job shows Starting")
+                # The upload cannot be cut off here; start() ends the job when the send returns.
+                job["cancel_requested"] = True
+                self._save()
+                return job
             if job["state"] in ("starting", "printing"):
                 return self._stop(job)
             if job["state"] not in WAITING:
@@ -331,6 +342,7 @@ class Queue:
             for k in ("finished_at", "started_at"):
                 job.pop(k, None)
             job.update(state="queued", error=None, printer=None)
+            job.pop("placement", None)
             self.jobs.append(job)
             self._save()
             return job
@@ -441,14 +453,22 @@ class Queue:
                 self._check_plate(job, serial, plate)
             if not dry and plate_clear is not True:
                 raise QueueError("confirm that the plate is clear")
+            if not dry and self.planner:
+                job["placement"] = self.planner.start_plan(serial, job, self.planner.behind(job, self.jobs, serial))  # frozen: the plate state changes with this job
             job.update(state="sending", printer=serial, started_at=self.clock())
             self.seen_change[serial] = False
             self._save()
         try:
-            err, unsure = self._send_dry(serial, job) if dry else self._send(printer, serial, job)
+            if dry:
+                err, unsure = self._send_dry(serial, job)
+            else:
+                # The shifted copy is written without the lock: a rewrite takes seconds.
+                err, unsure = self._send(printer, serial, job, self.planner.shifted_file(job) if self.planner else None)
         except BaseException as e:  # a bad request: nothing was sent
             self._unreserve(job, str(e))
             raise
+        if job.get("cancel_requested"):
+            return self._cancel_sent(job, err and not unsure)
         if unsure:  # a timeout: the file may be on the printer, a second send could print twice
             with self.lock:
                 self._finish(job, "failed", SEND_LOST)
@@ -484,11 +504,29 @@ class Queue:
         if want and not have:
             raise QueueError("The camera could not tell the build plate (%s). Choose the plate to override." % reason)
 
+    def _cancel_sent(self, job, refused):
+        """A cancel came while the file was sent. A file that may have reached the printer gets a stop."""
+        with self.lock:
+            job.pop("cancel_requested", None)
+            if refused:
+                self._finish(job, "cancelled", "cancelled during the upload")
+                self._save()
+            else:
+                job.update(state="starting", error=None, started_at=self.clock())
+                try:
+                    self._stop(job)
+                except QueueError as e:  # the job stays starting, so a person sees why and can cancel again
+                    job["error"] = str(e)
+                    self._save()
+                    raise
+        raise QueueError("the job was cancelled while the file was sent")
+
     def _unreserve(self, job, error):
         with self.lock:
             job.update(state="queued", error=error)
             job.pop("printer", None)
             job.pop("started_at", None)
+            job.pop("placement", None)
             self._save()
 
     def _check_plate(self, job, serial, plate):
@@ -530,8 +568,9 @@ class Queue:
             self._save()
             return job
 
-    def _send(self, printer, serial, job):
-        """Returns (error text or None, unsure). unsure: the send ended in a timeout. Paused entities come back either way."""
+    def _send(self, printer, serial, job, file=None):
+        """Returns (error text or None, unsure). unsure: the send ended in a timeout. Paused entities come back either way.
+        file: the shifted copy to send instead of the job's own file."""
         paused = [e for e in printer["pause_entities"] if self.get_state(e) == "on"]
         err, unsure = None, False
         try:
@@ -539,7 +578,7 @@ class Queue:
                 self.call_service("homeassistant", "turn_off", {"entity_id": e})
             o = job["options"]
             # force: the bridge status can be hours old; the fresh sensor was checked above.
-            data = {"serial": serial, "file": job["file"], "timelapse": o["timelapse"],
+            data = {"serial": serial, "file": file or job["file"], "timelapse": o["timelapse"],
                     "bed_leveling": o["bed_leveling"], "use_ams": o["use_ams"], "force": True}
             # Advanced options go along only when they differ from the default, as old jobs and callers expect.
             for k in OPTIONS:
@@ -684,9 +723,18 @@ class Queue:
 
     def snapshot(self):
         starts = self.expected_starts()
+        printers = self.registry.all()
+        with self.lock:
+            waiting = list(self.jobs)
+        # Outside the lock: planning measures files and searches free spots.
+        placed = self.planner.placements(waiting, printers) if self.planner else {}
         with self.lock:
             # Blocked state travels with the job, so the view needs no second request.
-            return {"jobs": [dict(j, requests=self.get_requests(j["id"]), expected_start=starts.get(j["id"]), bed=self.get_bed(j))
-                             if j["state"] in WAITING else j for j in self.jobs],
-                    "history": self.history[-HISTORY:][::-1],
-                    "printers": self.registry.all()}
+            out = {"jobs": [dict(j, requests=self.get_requests(j["id"]), expected_start=starts.get(j["id"]), bed=self.get_bed(j),
+                                 **({"placement": placed[j["id"]]} if j["id"] in placed else {}))
+                            if j["state"] in WAITING else j for j in self.jobs],
+                   "history": self.history[-HISTORY:][::-1],
+                   "printers": printers}
+        if self.planner:
+            out["plates"] = self.planner.view([p["serial"] for p in printers])
+        return out

@@ -126,9 +126,9 @@ function previewCard(id) {
   return {
     box,
     none: () => { note.textContent = 'No file is stored for this print, so there is no 3D preview.'; },
-    show: () => {
+    show: (placement) => {
       const prev = gcodePreview();
-      api.historyGcode(id).then((t) => { note.remove(); box.append(prev); return prev.load(t); })
+      api.historyGcode(id).then((t) => { note.remove(); box.append(prev); return prev.load(t, { placement }); })
         .catch(() => { note.textContent = 'The 3D preview could not be loaded.'; });
     },
   };
@@ -177,7 +177,7 @@ async function detailView(ctx, root, id) {
   // The settings come from the file, so they load after the page; the one primary action depends on whether the file is still there.
   api.historySettings(t.id).then((data) => {
     clear(settings, D.slicingCard(data, job));
-    data.preview ? pv.show() : pv.none();
+    data.preview ? pv.show(job?.placement) : pv.none();
     const label = [icon('plus', 18), 'New print job with the same settings'];
     if (data.download) get.append(h('a', { class: 'btn', href: api.historyFileUrl(t.id), download: data.download.name },
       icon('download', 18), data.download.kind === 'model' ? 'Download model' : 'Download sliced 3MF'));

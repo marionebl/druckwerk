@@ -62,7 +62,13 @@ STATUS_STALE = float(env("DW_STATUS_STALE", "600"))
 # Live 2026-11-29: the daemon kept running but every /status call timed out for hours, until a restart. A printer whose status
 # fails this long is probed like after a camera timeout, and the daemon restarts when the probe gets no answer.
 STATUS_DEAD = float(env("DW_STATUS_DEAD", "120"))
+# Live 2026-12-02: the plugin stops reading its MQTT socket, the broker closes the connection (CLOSE_WAIT, unread bytes) and the
+# daemon never recovers. Restart after the broker closed it for MQTT_CLOSED seconds, not sooner than 60 s after a start or a restart.
+MQTT_PORT = 8883
+MQTT_CLOSED = float(env("DW_MQTT_CLOSED", "15"))
+MQTT_GAP = 60.0
 PRINT_DAEMON_TIMEOUT = float(env("DW_PRINT_TIMEOUT", "280"))  # seconds; the app waits 300 s, so the bridge answers first
+FRESH_WAIT = float(env("DW_FRESH_WAIT", "30"))  # seconds a print start waits for a restarted daemon to answer /status
 RETRY_WINDOW = float(env("DW_RETRY_WINDOW", "60"))  # seconds a print start or command waits for a daemon that is not up
 UPLOAD_MAX = 64 * 1024 * 1024  # the hub takes uploads up to this size (hub/files.py MAX_UPLOAD); the body carries it as base64
 MAX_PRINT_BODY = UPLOAD_MAX * 4 // 3 + 4096
@@ -102,6 +108,47 @@ def _hex_addr(text):
     return "%s:%d" % (host, int(port, 16))
 
 
+def tcp_rows(pid, proc="/proc"):
+    """The TCP sockets of the process as (local, remote, state, tx_queue, rx_queue, retransmits, timer). Read errors give fewer rows."""
+    base = "%s/%s" % (proc, pid)
+    inodes, rows = set(), []
+    try:
+        for fd in os.listdir(base + "/fd"):
+            try:
+                link = os.readlink("%s/fd/%s" % (base, fd))
+            except OSError:
+                continue
+            if link.startswith("socket:[") and link.endswith("]"):
+                inodes.add(link[8:-1])
+    except OSError:
+        pass
+    for name in ("tcp", "tcp6"):
+        try:
+            table = _read("%s/net/%s" % (base, name)).splitlines()[1:]
+        except OSError:
+            continue
+        for row in table:
+            try:
+                f = row.split()
+                if f[9] not in inodes:
+                    continue
+                tx, rx = f[4].split(":")
+                rows.append((_hex_addr(f[1]), _hex_addr(f[2]), TCP_STATES.get(f[3], f[3]),
+                             int(tx, 16), int(rx, 16), int(f[6], 16), f[5]))
+            except (IndexError, ValueError):
+                continue
+    return rows
+
+
+def mqtt_closed(pid, proc="/proc"):
+    """Bytes unread on the MQTT sockets (port 8883) that the broker closed, or None. None also when one is still ESTABLISHED."""
+    rows = [r for r in tcp_rows(pid, proc) if r[1].rpartition(":")[2] == str(MQTT_PORT)]
+    if any(r[2] == "ESTABLISHED" for r in rows):
+        return None
+    waiting = [r for r in rows if r[2] == "CLOSE_WAIT"]
+    return sum(r[4] for r in waiting) if waiting else None
+
+
 def thread_dump(pid, proc="/proc"):
     """Lines that say what each thread of the process waits on and the state of its TCP sockets."""
     base = "%s/%s" % (proc, pid)
@@ -134,33 +181,9 @@ def thread_dump(pid, proc="/proc"):
     for (comm, state, wchan, call), ids in rows.items():
         lines.append("thread x%d tid=%s%s comm=%s state=%s wchan=%s syscall=%s"
                      % (len(ids), ids[0], "..." if len(ids) > 1 else "", comm, state, wchan, call))
-    inodes = set()
-    try:
-        for fd in os.listdir(base + "/fd"):
-            try:
-                link = os.readlink("%s/fd/%s" % (base, fd))
-            except OSError:
-                continue
-            if link.startswith("socket:[") and link.endswith("]"):
-                inodes.add(link[8:-1])
-    except OSError:
-        pass
-    for name in ("tcp", "tcp6"):
-        try:
-            table = _read("%s/net/%s" % (base, name)).splitlines()[1:]
-        except OSError:
-            continue
-        for row in table:
-            try:
-                f = row.split()
-                if f[9] not in inodes:
-                    continue
-                tx, rx = f[4].split(":")
-                lines.append("tcp %s -> %s %s tx_queue=%d rx_queue=%d retransmits=%d timer=%s"
-                             % (_hex_addr(f[1]), _hex_addr(f[2]), TCP_STATES.get(f[3], f[3]),
-                                int(tx, 16), int(rx, 16), int(f[6], 16), f[5]))
-            except (IndexError, ValueError):
-                continue
+    for local, remote, state, tx, rx, retrans, timer in tcp_rows(pid, proc):
+        lines.append("tcp %s -> %s %s tx_queue=%d rx_queue=%d retransmits=%d timer=%s"
+                     % (local, remote, state, tx, rx, retrans, timer))
     return lines[:60]
 
 
@@ -277,27 +300,37 @@ class Daemon:
         self.dead = False
         self.wake = threading.Event()
         self.busy_lock, self.busy = threading.Lock(), 0  # print starts and commands in flight
+        self.printing = 0  # of those, the print starts
+        self.print_cut = False  # set when a restart for a closed MQTT connection cut a print start
         self.started = self.last_restart = 0.0
         self.suspect = None  # {serial, since, silent} of a camera URL timeout that still needs a look
+        self.quiet_until = 0.0  # no suspect is taken up before this time: the printer was offline in the printer cloud
         self.bad_since = None  # since when /health did not answer although the process runs
         self.status_bad = {}  # serial -> since when its /status calls fail
+        self.mqtt_since = None  # since when the broker has closed the MQTT connection
+        self.last_mqtt_restart = 0.0
         threading.Thread(target=self.loop, daemon=True).start()
         threading.Thread(target=self.monitor, daemon=True).start()
 
     @contextlib.contextmanager
-    def working(self):
-        """Mark a print start or command as in flight: the monitor does not restart the daemon meanwhile."""
+    def working(self, printing=False):
+        """Mark a print start or command as in flight: the monitor does not restart the daemon meanwhile,
+        except for a closed MQTT connection while a print start is the only thing in flight."""
         with self.busy_lock:
             self.busy += 1
+            self.printing += bool(printing)
         try:
             yield
         finally:
             with self.busy_lock:
                 self.busy -= 1
+                self.printing -= bool(printing)
 
     def camera_timeout(self, serial):
         """The plugin may have stopped delivering status. The monitor probes the printer before it restarts anything."""
         age = time.time() - self.started
+        if time.time() < self.quiet_until:
+            return
         if age < START_GRACE:
             log("[%s] camera timeout %.0fs after daemon start: within the grace period, ignored" % (self.acc.id, age))
             return
@@ -315,14 +348,45 @@ class Daemon:
             log("[%s] status %s failed for %.0fs: will probe the printer status" % (self.acc.id, serial, now - since))
             self.suspect = {"serial": serial, "since": now, "silent": False}
 
-    def stamp(self, serial):
-        """(sequence_id, t_utc) of the cached status; None when the daemon does not answer."""
+    def status_print(self, serial):
+        """The "print" part of the daemon's cached status; None when the daemon does not answer."""
         try:
             status, raw, _ = call("GET", self.acc.url("/status/" + serial), timeout=3)
             p = json.loads(raw).get("print", {}) if status == 200 else None
         except (Upstream, ValueError, AttributeError):
             return None
-        return (p.get("sequence_id"), p.get("t_utc")) if isinstance(p, dict) else None
+        return p if isinstance(p, dict) else None
+
+    def stamp(self, serial):
+        """(sequence_id, t_utc) of the cached status; None when the daemon does not answer."""
+        p = self.status_print(serial)
+        return (p.get("sequence_id"), p.get("t_utc")) if p is not None else None
+
+    def wait_fresh(self, old, serial, end):
+        """Wait until a daemon process other than old (when given) answers /status; False when end comes first."""
+        while time.time() < end and not self.dead:
+            if (old is None or self.proc is not old) and self.running() and self.stamp(serial) is not None:
+                return True
+            time.sleep(0.2)
+        return False
+
+    def report(self, serial):
+        """The printer's status after a full push (pushall); None when it did not change within PROBE_WAIT."""
+        return self.status_print(serial) if self.probe(serial) is not None else None
+
+    def restart_if_mqtt_closed(self):
+        """Before a print start: restart a daemon whose MQTT connection is closed, without the MQTT_CLOSED wait."""
+        try:
+            unread = mqtt_closed(self.proc.pid) if self.running() else None
+        except Exception:  # noqa: BLE001
+            unread = None
+        if unread is None:
+            return False
+        self.mqtt_since, self.last_mqtt_restart = None, time.time()
+        log("[%s] MQTT connection closed by the broker (CLOSE_WAIT, %d bytes unread) before a print start, restarting daemon"
+            % (self.acc.id, unread))
+        self.restart()
+        return True
 
     def probe(self, serial):
         """Ask the printer for a full report; seconds until the cached status changed, None if it did not within PROBE_WAIT."""
@@ -347,6 +411,16 @@ class Daemon:
         elif self.bad_since is None:
             self.bad_since = now
 
+    def cloud_online(self, serial):
+        """The printer cloud's online flag of the printer; None when it cannot say."""
+        try:
+            token = read_cloud(self.acc.creds).get("token")
+            devices = cloud("GET", "/v1/iot-service/api/user/bind", token=token).get("devices", [])
+            flag = next((d.get("online") for d in devices if d.get("dev_id") == serial), None)
+        except (Upstream, AttributeError):
+            return None
+        return flag if isinstance(flag, bool) else None
+
     def check(self, now):
         s = self.suspect
         if not s:
@@ -358,6 +432,12 @@ class Daemon:
         if now - self.last_restart < RESTART_BACKOFF or self.busy:
             return  # wait; a print start or command runs, or the last restart was recent
         if not dead and not s["silent"]:
+            # A printer that is switched off sends no status. That says nothing about the daemon, and a restart
+            # does not bring the printer back (live 2026-12-03: a restart every 5 minutes for hours).
+            if self.cloud_online(s["serial"]) is False:
+                log("[%s] printer %s is offline in the printer cloud: no probe, no restart" % (self.acc.id, s["serial"]))
+                self.suspect, self.quiet_until = None, now + RESTART_BACKOFF
+                return
             answered = self.probe(s["serial"])
             if answered is not None:
                 log("[%s] camera timeout probe: status answered in %.1fs, no restart" % (self.acc.id, answered))
@@ -376,6 +456,35 @@ class Daemon:
                     log("[%s] %s" % (self.acc.id, line))
             self.restart()
 
+    def check_mqtt(self, now, proc="/proc"):
+        """Restart a daemon whose MQTT connection the broker closed MQTT_CLOSED seconds ago. A /proc error counts as no."""
+        try:
+            unread = mqtt_closed(self.proc.pid, proc) if self.running() else None
+        except Exception:  # noqa: BLE001 - the monitor must go on
+            unread = None
+        if unread is None:
+            self.mqtt_since = None
+            return
+        if self.mqtt_since is None:
+            self.mqtt_since = now
+        if (now - self.mqtt_since < MQTT_CLOSED or now - self.started < MQTT_GAP
+                or now - self.last_mqtt_restart < MQTT_GAP):
+            return
+        with self.busy_lock:
+            if self.busy > self.printing:
+                return  # a command runs: look again at the next tick
+            self.mqtt_since, self.last_mqtt_restart = None, now
+            if self.printing:  # the print call would hang until PRINT_DAEMON_TIMEOUT; the restart cuts it
+                self.print_cut = True
+                log("[%s] MQTT connection closed during a print start, restarting daemon (CLOSE_WAIT for %.0fs, %d bytes unread)"
+                    % (self.acc.id, MQTT_CLOSED, unread))
+            else:
+                log("[%s] MQTT connection closed by the broker for %.0fs (CLOSE_WAIT, %d bytes unread), restarting daemon"
+                    % (self.acc.id, MQTT_CLOSED, unread))
+            for line in thread_dump(self.proc.pid, proc):
+                log("[%s] %s" % (self.acc.id, line))
+            self.restart()
+
     def monitor(self):
         while not self.dead:
             time.sleep(STATUS_SAMPLE)
@@ -385,6 +494,7 @@ class Daemon:
                 now = time.time()
                 self.sample(now)
                 self.check(now)
+                self.check_mqtt(now)
             except Exception as e:  # the monitor must not die
                 log("[%s] monitor: %s" % (self.acc.id, type(e).__name__))
 
@@ -977,11 +1087,11 @@ def print_options(body):
     return p
 
 
-def call_daemon(acc, method, path, headers=None, body=None, timeout=15):
+def call_daemon(acc, method, path, headers=None, body=None, timeout=15, printing=False):
     """call() for a print start or command: marks it in flight, and while the daemon is not up (connection refused,
     nothing was sent) waits and tries again for up to RETRY_WINDOW seconds."""
     end = time.time() + RETRY_WINDOW
-    with acc.daemon.working():
+    with acc.daemon.working(printing):
         while True:
             try:
                 return call(method, acc.url(path), headers, body, timeout=timeout)
@@ -989,6 +1099,39 @@ def call_daemon(acc, method, path, headers=None, body=None, timeout=15):
                 if not e.refused or acc.daemon.dead or time.time() + 0.5 > end:
                     raise
             time.sleep(0.5)
+
+
+PRINT_TAKEN = {"PREPARE", "SLICING", "RUNNING", "PAUSE"}  # gcode_state of a printer that has the job
+PRINT_IDLE = {"IDLE", "FINISH", "FAILED"}
+
+
+def start_print(acc, serial, filename, data, ctype):
+    """POST /print within PRINT_DAEMON_TIMEOUT. Live 2026-12-02: the plugin's MQTT connection died during the call and it hung.
+    A daemon restart cuts the call when the monitor sees the connection closed. Then, and only when a fresh status shows
+    the printer did not take the job, it is sent once more; any doubt raises Upstream (504, the print may have started)."""
+    d, end = acc.daemon, time.time() + PRINT_DAEMON_TIMEOUT
+    if d.restart_if_mqtt_closed() and not d.wait_fresh(None, serial, min(end, time.time() + FRESH_WAIT)):
+        log("[%s] daemon not answering /status after the restart, trying the print start anyway" % acc.id)
+    for attempt in (1, 2):
+        old, d.print_cut = d.proc, False
+        try:
+            return call_daemon(acc, "POST", "/print", {"Content-Type": ctype}, data, timeout=max(end - time.time(), 1), printing=True)
+        except Upstream as e:
+            if e.refused or attempt == 2 or not d.print_cut:
+                raise
+        log("[%s] print start cut by the daemon restart, asking the printer" % acc.id)
+        if not d.wait_fresh(old, serial, min(end, time.time() + FRESH_WAIT)) or (p := d.report(serial)) is None:
+            raise Upstream("no fresh printer status")
+        state = p.get("gcode_state")
+        # gcode_state only: a finished earlier print of the same file has the same subtask_name.
+        if state in PRINT_TAKEN:
+            log("[%s] the printer has the job (%s), not sending it again" % (acc.id, state))
+            return 200, json.dumps({"result": "sent", "device_id": serial, "file": filename,
+                                    "note": "the first send was cut, the printer had taken the job"}).encode(), "application/json"
+        if state not in PRINT_IDLE or end - time.time() < 1:
+            raise Upstream("printer state unclear: %s" % state)
+        log("[%s] the printer did not take the job (%s), sending it once more" % (acc.id, state))
+        acc.upload.update(stage="create", percent=None)
 
 
 def post_print(h, m, body):
@@ -1013,7 +1156,7 @@ def post_print(h, m, body):
                              ("params", None, "application/json", json.dumps(params).encode())])
     acc.upload = {"serial": serial, "stage": "create", "percent": None}
     try:
-        status, answer, actype = call_daemon(acc, "POST", "/print", {"Content-Type": ctype}, data, timeout=PRINT_DAEMON_TIMEOUT)
+        status, answer, actype = start_print(acc, serial, filename, data, ctype)
     except Upstream as e:
         if not e.refused:  # a timeout or a cut connection: the file may have reached the printer, the caller must not send it again
             return h.send(504, {"error": "daemon did not answer in time; the print may have started"})

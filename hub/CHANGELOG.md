@@ -1,12 +1,55 @@
 # Changelog
 
-## 3.58.0 (unreleased)
+## 3.61.0 (unreleased)
 
 - Every print start asks the camera for the build plate first, also a start by hand, by the Home Assistant actions and by the Start button. A sure answer is stored, and a job sliced for another plate is refused with the usual text, nothing is sent. A start by auto-start does not ask twice. If the camera is not sure or fails, the stored plate stays and the start goes on; with no stored plate the start is refused: "The camera could not tell the build plate (<reason>). Choose the plate to override." A drying never asks.
 - A plate that a person chooses is an override (`plate_manual`): the camera never changes it, and the start does not ask. Choosing "Camera" in the plate select (`POST /api/printers/{serial}/plate` with `{"plate": null}`) ends the override and keeps the last plate until the camera sees one. The printer list has `plate_manual`.
 - The start dialog and the Start next card no longer ask for the plate: they say the camera checks it, and the select starts at "Camera". The printer page shows where the plate comes from ("camera" or "set by hand (overrides the camera)").
 - The start can take up to two minutes while the camera works. It shows no step for the check yet.
 
+## 3.60.2 (unreleased)
+
+- Bridge: a switched-off printer no longer makes the bridge restart its daemon every 5 minutes. When a camera URL times out and the printer cloud lists the printer as offline, the bridge sends no probe and no restart, and ignores further camera timeouts for 5 minutes. If the cloud cannot say, the old probe and restart run as before.
+- Bridge daemon: `/status` of a subscribed printer never subscribes inside the request. With no report for 180 s it answers 504 at once, asks for a report (pushall, at most once per minute) and subscribes again in the background at most once per 10 minutes. Before, each poll waited 10 s on the daemon's only agent thread, so drains, pushalls and camera URLs queued behind it and `/api/status` timed out.
+- Why: live 2026-12-02 22:38 UTC the H2S went off. From then the bridge restarted the daemon every 5 minutes (81 restarts read until 07:42 UTC) and `/api/status` timed out between restarts. Home Assistant's own printer integration showed the printer as offline from the same minute and had no such effect.
+
+## 3.60.1 (unreleased)
+
+- UI: the build plate line on the printer page is a flex row. A plate icon marks the label, the select takes the free width, and Detect has a camera icon. Before, the select and button had a left margin and stacked with uneven spacing.
+
+## 3.60.0 (unreleased)
+
+- Queue: Cancel works while the file is sent to the printer. The job shows "Cancelling" until the send ends. If the printer got the file, Druckwerk stops the print at once (during heating or calibration, before anything prints); a refused send ends the job as cancelled. Before, the cancel was refused until the job showed Starting.
+
+## 3.59.2
+
+- Bridge: a print start no longer hangs when the plugin's cloud MQTT connection dies during the call. Before the call, a daemon whose MQTT socket is closed (CLOSE_WAIT, none ESTABLISHED) is restarted and the bridge waits up to 30 s (`DW_FRESH_WAIT`) for its status. While the call runs, the monitor restarts the daemon after 15 s of a closed MQTT socket; that cuts the call. Other commands still wait.
+- Bridge: after such a cut the bridge asks the printer for a full report (pushall). If the printer has the job (PREPARE, SLICING, RUNNING, PAUSE) it answers "sent" and does not send again. If the printer is idle (IDLE, FINISH, FAILED), it sends the job once more with the time left. With no fresh status it answers 504 as before. Never two sends without that evidence.
+- Why: live 2026-12-02. 09:51:20 UTC daemon start, 09:53:33 POST /api/print (4.7 MB), 09:53:45 watchdog "agent thread stuck in a plugin call". The daemon's MQTT socket went to CLOSE_WAIT, but the MQTT restart skips while a print runs, so the call hung for the full 280 s and the app reported a timeout. The printer had not started the job.
+
+## 3.59.1
+
+- Bridge: the daemon sets up the Bambu network plugin the way Bambu Studio does. It registers `queue_on_main`, which runs the plugin's deferred work on one dedicated thread of the shim, and it registers all callbacks before `start()`. The daemon logs the return code of `set_queue_on_main` and the first time the plugin uses it.
+- Why: the plugin stops reading its MQTT socket a few minutes after each connect (3.57.2 live logs). The shim never registered `queue_on_main` and registered callbacks after `start()`. This tests whether either difference causes the stall.
+
+## 3.59.0 (unreleased)
+
+- Setup: new printer switch "Print beside old parts" (`beside_parts`, off by default). Off, every job waits for an empty plate as before. It stays off until a test print on the real printer has shown the moves are safe.
+- Queue: the next print starts beside parts of earlier prints on the plate, with no reslice. Druckwerk measures each queued file once (in the background, kept in `layouts/` of the data folder) and plans the queue per printer: where each job sits, which parts stay on the plate and where the toolhead may not go. A job that fits beside the leftovers is sent as a shifted copy of its file (`<name>.dw-<job id>.gcode.3mf`, X/Y shifted, travels near old parts lifted in Z) after an independent check of the new G-code; the copy is deleted when the job ends.
+- Queue: when no further job fits, the queue shows a "Clear the plate" row before the next job. Every queue change (add, reorder, move, cancel, skip) plans again by itself.
+- Plate state per printer (`empty`, `parts`, `unknown`, in `plates_state.json`): a finished print leaves its parts, a failed or cancelled print or a print Druckwerk did not start makes it `unknown`. `POST /api/printers/<serial>/plate/clear` and a plate check or Detect that finds the plate empty reset it, so the keep-out zones are gone.
+- Auto-start: with parts on the plate on purpose, the plate check lists them (position in words and mm, height) and answers `empty` when nothing else of print size is there; the new answer `bare: yes` says the plate is completely free and resets it.
+- 3D view: the queue and history views draw the keep-out zone (toolhead clearance around each leftover) and the shifted job.
+- The vendor's start G-code may pause a print when old parts are on the plate (foreign object detection). Druckwerk does not change it; a real print test is open.
+
+## 3.57.2
+
+- Bridge: the bridge restarts a daemon soon after the cloud broker closed its MQTT connection. Each monitor tick looks at the daemon's own sockets to port 8883. If one is in CLOSE_WAIT and none is ESTABLISHED for 15 s (`DW_MQTT_CLOSED`), the bridge logs a thread dump and restarts the daemon. It waits while a print start or command runs, and it restarts at most once per 60 s, never within 60 s of a start. A /proc read error counts as "not closed". The status and probe restart is unchanged.
+- Why: 3.57.1 live 2026-12-02 06:01 to 07:02 UTC. Status requests no longer hung, but `subscribe_and_pushall` hung 5 times and the daemon restarted 4 times. Each thread dump showed the MQTT socket in CLOSE_WAIT with 3.6 to 24 KB unread, so the plugin stops reading MQTT by itself. The bridge needed about 4 min (120 s of failed status calls plus a 15 s probe) to notice. It now needs about 20 s.
+
+## 3.57.1
+
+- Bridge: status requests (`pushing` messages such as pushall) now go out at MQTT QoS 0, as Bambu Studio sends them. Print commands stay at QoS 1. The 3.55.2 thread dump showed the cause of the `send_message` hangs (live 2026-12-01 20:44 and 20:51 UTC): the daemon's MQTT connection was in CLOSE_WAIT with 35 to 50 KB of unread reports, and every plugin thread waited on a lock. The plugin stopped reading MQTT while a QoS 1 pushall waited for its receipt, and the broker then closed the connection.
 ## 3.57.0 (unreleased)
 
 - The plate check asks the vision model for the build plate too, in the same call and frame: it reads the printed plate name first, then the surface. When it is sure (confidence high) the plate is stored for the printer, so a job sliced for another plate waits instead of starting. A medium or low answer changes nothing.

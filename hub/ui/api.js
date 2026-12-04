@@ -150,6 +150,8 @@ export const api = {
   setPlate: (serial, plate) => post(`api/printers/${q(serial)}/plate`, { plate }),
   // A camera frame and a vision model tell the plate; it takes up to two minutes. {plate, confidence, reason, set, image}
   detectPlate: (serial) => post(`api/printers/${q(serial)}/plate/detect`, {}),
+  // Admin: the plate is empty now; the hub forgets the parts it kept track of.
+  clearPlate: (serial) => post(`api/printers/${q(serial)}/plate/clear`, {}),
   setLight: (serial, on) => post(`api/printers/${q(serial)}/light`, { on }),
   dryNow: (serial, body) => post(`api/printers/${q(serial)}/drying`, { ...body, confirmed: true }),
   stopDrying: (serial, ams_id) => post(`api/printers/${q(serial)}/drying/stop`, { ams_id }),

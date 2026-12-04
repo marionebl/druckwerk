@@ -88,11 +88,54 @@ def test_a_refused_stop_keeps_the_started_job(make):
     assert [j["state"] for j in make.jobs] == ["starting"] and make.history == []
 
 
-def test_cancel_while_the_file_is_sent_is_refused(make):
+def _cancel_during_send(make, send):
+    """Starts a job whose send runs send(job) after a cancel arrives mid-upload."""
     stopped = []
     make.stop_print = stopped.append
     job = make.add(F, target="S1")
-    job["state"], job["printer"] = "sending", "S1"
-    with pytest.raises(QueueError, match="still being sent"):
-        make.cancel(job["id"])
-    assert stopped == [] and make.jobs[0]["state"] == "sending"
+
+    def upload(data):
+        assert make.cancel(job["id"])["state"] == "sending"  # accepted at once; the upload is still running
+        return send(job)
+    make.send_print = upload
+    return job, stopped
+
+
+def test_cancel_while_the_file_is_sent_stops_the_print_once_it_arrives(make):
+    job, stopped = _cancel_during_send(make, lambda job: None)
+    with pytest.raises(QueueError, match="cancelled while the file was sent"):
+        make.start("S1", plate_clear=True)
+    assert stopped == ["S1"]
+    assert (job["state"], job["error"]) == ("cancelled", "stopped on the printer")
+    assert make.jobs == [] and make.history[-1]["id"] == job["id"]
+
+
+def test_cancel_while_the_file_is_sent_ends_a_refused_send_as_cancelled(make):
+    def refuse(job):
+        raise RuntimeError("upload cancelled")
+    job, stopped = _cancel_during_send(make, refuse)
+    with pytest.raises(QueueError, match="cancelled while the file was sent"):
+        make.start("S1", plate_clear=True)
+    assert stopped == [] and (job["state"], job["error"]) == ("cancelled", "cancelled during the upload")
+    assert make.jobs == []
+
+
+def test_cancel_while_the_file_is_sent_stops_an_unsure_send(make):
+    def lost(job):
+        raise Unsure("timed out")
+    job, stopped = _cancel_during_send(make, lost)
+    with pytest.raises(QueueError, match="cancelled while the file was sent"):
+        make.start("S1", plate_clear=True)
+    assert stopped == ["S1"] and (job["state"], job["error"]) == ("cancelled", "stopped on the printer")
+
+
+def test_a_refused_stop_after_the_upload_keeps_the_job_starting(make):
+    job, _ = _cancel_during_send(make, lambda job: None)
+
+    def refuse(serial):
+        raise RuntimeError("daemon not reachable")
+    make.stop_print = refuse
+    with pytest.raises(QueueError, match="could not stop the print on the printer: daemon not reachable"):
+        make.start("S1", plate_clear=True)
+    assert [j["state"] for j in make.jobs] == ["starting"] and not make.jobs[0].get("cancel_requested")
+    assert "daemon not reachable" in make.jobs[0]["error"]

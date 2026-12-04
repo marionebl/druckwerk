@@ -180,6 +180,33 @@ def dry_job(id_, target, owner, ams_id, temp, hours, filament, state="queued", *
 
 JOBS.append(dry_job("a00000000008", H2S, "u-alex", 0, 55, 8, "PLA", expected_start=NOW() + 5 * 3600))
 
+# Plate plan (docs: placement of a job and the snapshot's plates): the old parts, as convex CCW hulls in bed mm.
+BED = [[0, 0], [256, 0], [256, 256], [0, 256]]
+PART_A = {"job_id": "b00000000001", "name": "Benchy for the shelf", "hull": [[10, 20], [60, 20], [60, 70], [10, 70]], "z": 25.0}
+PART_B = {"job_id": "b00000000005", "name": "Cable clip set (desk)", "hull": [[20, 170], [70, 170], [70, 230], [20, 230]], "z": 18.0}
+PART_C = {"job_id": "b00000000002", "name": "Hook wall large", "hull": [[100, 100], [140, 100], [150, 130], [110, 140]], "z": 30.0}
+
+
+def placement(status, dx=0.0, dy=0.0, left=()):
+    return {"status": status, "dx": dx, "dy": dy, "leftovers": list(left), "clearance": 12.0, "bed": BED}
+
+
+PLATES_OUT = {}
+
+
+def reset_plan():
+    """The plan as the page starts with: also the test hook that puts it back after a check cleared a plate."""
+    JOBS[1]["placement"] = placement("ready", 40.0, 25.0, [PART_A, PART_B])  # beside two old parts
+    JOBS[2]["placement"] = placement("clear_first")  # the plan has no room after the job before it
+    JOBS[6]["placement"] = placement("measuring")
+    JOBS[5]["placement"] = placement("clear_first")  # the plate of this printer has a part on it
+    PLATES_OUT.update({H2S: {"state": "parts", "parts": [PART_A, PART_B], "since": NOW() - 7200, "why": "The last print is still on the plate."},
+                       P1S: {"state": "parts", "parts": [PART_C], "since": NOW() - 3600, "why": "The last print is still on the plate."},
+                       X1C: {"state": "empty", "parts": [], "since": NOW() - 600, "why": "The camera found the plate empty."}})
+
+
+reset_plan()
+
 HISTORY = [
     job("b00000000001", "benchy_test.gcode.3mf", H2S, "u-lena", "done", printer=H2S, grams=14.0, cost=0.35, age=30, finished_at=NOW() - 3600 * 28),
     job("b00000000002", "hook_wall_large.gcode.3mf", P1S, "u-jonas", "failed", printer=P1S, grams=3.1, cost=0.08, age=50,
@@ -191,6 +218,7 @@ HISTORY = [
     job("b00000000005", "cable_clip_set.gcode.3mf", H2S, "u-lena", "done", printer=H2S, grams=12.5, cost=0.31, age=4, finished_at=NOW() - 3600 * 2.8,
         started_at=NOW() - 3.5 * 3600, print_seconds=2520, spools_used=[{"spool_id": "5000", "grams": 12.5}]),
 ]
+HISTORY[4]["placement"] = placement("ready", 40.0, 25.0, [PART_A])  # frozen at its start
 HISTORY[0].update(name="Benchy for the shelf", started_at=NOW() - 28 * 3600, print_seconds=3660, spools_used=[{"spool_id": "5000", "grams": 14.0}, {"spool_id": "5001", "grams": 0.4}],
                   slice=slice_of("better", 3660, 14.0, "benchy.stl"), options=dict(HISTORY[0]["options"], timelapse=True))
 HISTORY[4].update(name="Cable clip set (desk)", slice_job=SLICE_JOB, slice=slice_of("best", 2520, 12.5, "cable_clip_set.stl"),
@@ -296,7 +324,7 @@ def settings_out(item):
             "all": SETTINGS_ALL}
 
 
-JOB_FIELDS = ("id", "name", "state", "error", "file", "source", "target", "model", "filaments", "options", "spools_used", "grams", "print_seconds",
+JOB_FIELDS = ("placement", "id", "name", "state", "error", "file", "source", "target", "model", "filaments", "options", "spools_used", "grams", "print_seconds",
               "cost", "plate_png", "slice_job", "slice", "owner_user_id", "owner_name", "created_at", "started_at", "finished_at")
 
 
@@ -524,6 +552,9 @@ def job_action(ident, jid, action, body):
     if action == "cancel":
         if not (own or admin):
             raise Err(403, "rule: users may only cancel their own jobs; admins cancel any job")
+        if j["state"] == "sending":  # as the hub: the cancel waits for the send to return
+            j["cancel_requested"] = True
+            return j
         j["state"] = "cancelled"; JOBS.remove(j); HISTORY.insert(0, j); j["finished_at"] = NOW()
     elif action == "reorder":
         if not (own or admin):
@@ -693,6 +724,11 @@ class H(BaseHTTPRequestHandler):
         need_admin = lambda: None if admin else (_ for _ in ()).throw(Err(403, "rule: only Home Assistant admins can do this"))
         if path == "api/_mock/live":  # how many live streams were opened
             return ok({"opened": len(LIVE_LOG)})
+        if path == "api/_mock/plan":
+            reset_plan()
+            if q.get("measured"):  # the footprint of the measuring job is known now: it also fits beside an old part
+                JOBS[6]["placement"] = placement("ready", 30.0, 10.0, [PART_C])
+            return ok({"reset": True})
         if path == "api/_mock/slow":
             SLOW.clear()
             for frag in q.get("path") or []:
@@ -754,6 +790,17 @@ class H(BaseHTTPRequestHandler):
                 PRINTERS[r.group(1)]["plate"] = b["plate"]
             PRINTERS[r.group(1)]["plate_manual"] = b.get("plate") is not None
             return ok({"plate": PRINTERS[r.group(1)]["plate"], "plate_manual": b.get("plate") is not None})
+        r = re.fullmatch(r"api/printers/([^/]+)/plate/clear", path)
+        if r and m == "POST":
+            if r.group(1) not in visible(ident):
+                raise Err(404, "no such printer")
+            if not admin:
+                raise Err(403, "rule: only an admin of the printer can mark its plate clear")
+            entry = PLATES_OUT[r.group(1)] = {"state": "empty", "parts": [], "since": NOW(), "why": "Marked clear by a person."}
+            first = next((j for j in JOBS if j["state"] == "queued" and j["target"] == r.group(1) and j.get("kind") != "dry"), None)
+            if first and (first.get("placement") or {}).get("status") == "clear_first":  # the hub replans: the first job has the whole plate now
+                first["placement"] = placement("ready")
+            return ok(entry)
         r = re.fullmatch(r"api/printers/([^/]+)/plate/detect", path)
         if r and m == "POST":
             if r.group(1) not in visible(ident):
@@ -820,7 +867,8 @@ class H(BaseHTTPRequestHandler):
             return ok(jb)
         if path == "api/queue" and m == "GET":
             vis = [dict(j, requests=job_requests(j["id"])) if j["state"] in ("queued", "pending_approval") else j for j in JOBS if sees(ident, j)]
-            return ok({"jobs": vis, "history": [j for j in HISTORY if sees(ident, j)], "printers": [{"serial": s} for s in visible(ident)]})
+            return ok({"jobs": vis, "history": [j for j in HISTORY if sees(ident, j)], "printers": [{"serial": s} for s in visible(ident)],
+                       "plates": {s: PLATES_OUT[s] for s in visible(ident) if s in PLATES_OUT}})
         r = re.fullmatch(r"api/queue/([0-9a-f]{12})/plate\.png", path)
         if r:
             return svg(plate_svg(r.group(1)))
