@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.61.1 (unreleased)
+## 3.61.1
 
 - Bridge: a daemon that answers `/status` with 504 (no report for 180 s) now counts as a failing status, so the watchdog probes the printer and restarts the daemon after 120 s. Before, any HTTP answer counted as good, so the watchdog never ran. Live 2026-12-08: the H2S printed for hours while the page showed it offline.
 - Bridge: a printer that the cloud lists as offline no longer gets a new suspect from failing status calls during the 5 minute pause.
