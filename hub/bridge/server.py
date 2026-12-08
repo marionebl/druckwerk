@@ -344,7 +344,7 @@ class Daemon:
             self.status_bad.pop(serial, None)
             return
         since = self.status_bad.setdefault(serial, now)
-        if now - since >= STATUS_DEAD and not self.suspect and now - self.started >= START_GRACE:
+        if now - since >= STATUS_DEAD and not self.suspect and now - self.started >= START_GRACE and now >= self.quiet_until:
             log("[%s] status %s failed for %.0fs: will probe the printer status" % (self.acc.id, serial, now - since))
             self.suspect = {"serial": serial, "since": now, "silent": False}
 
@@ -745,7 +745,7 @@ def status(h, serial):
             try:
                 code, raw, ctype = call("GET", acc.url("/status/" + serial), timeout=STATUS_TIMEOUT)
                 st.failure = (code, raw, ctype)
-                acc.daemon.status_result(serial, True)
+                acc.daemon.status_result(serial, code == 200)  # a 504 from a daemon without reports is a failure too
             except Upstream as e:
                 st.failure = (503, json.dumps({"error": "daemon not reachable"}).encode(), "application/json")
                 log("[%s] status %s: %s" % (acc.id, serial, e))

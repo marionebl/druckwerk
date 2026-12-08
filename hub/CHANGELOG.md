@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.61.1
+
+- Bridge: a daemon that answers `/status` with 504 (no report for 180 s) now counts as a failing status, so the watchdog probes the printer and restarts the daemon after 120 s. Before, any HTTP answer counted as good, so the watchdog never ran. Live 2026-12-08: the H2S printed for hours while the page showed it offline.
+- Bridge: a printer that the cloud lists as offline no longer gets a new suspect from failing status calls during the 5 minute pause.
+
 ## 3.61.0 (unreleased)
 
 - Every print start asks the camera for the build plate first, also a start by hand, by the Home Assistant actions and by the Start button. A sure answer is stored, and a job sliced for another plate is refused with the usual text, nothing is sent. A start by auto-start does not ask twice. If the camera is not sure or fails, the stored plate stays and the start goes on; with no stored plate the start is refused: "The camera could not tell the build plate (<reason>). Choose the plate to override." A drying never asks.
