@@ -8,6 +8,7 @@ The status is idle: sequence_id and t_utc change only when a pushall command arr
     not exist, and the camera worker's snapshot answers a JPEG
   MOCK_STATUS_LOG=<file>  one line is appended at every /status call
   MOCK_STATUS_SLOW=<file>  while the file exists /status waits the seconds written in it before it answers
+  MOCK_STATUS_504=<file>  while the file exists /status answers 504 at once, like a daemon that has had no report for 180 s
   MOCK_SLOW=<seconds>  a /print for slow.gcode.3mf takes this long
   MOCK_LIVE_MINT_FAIL=<file>  while the file exists, the next camera URL mint answers the callback timeout and deletes it
   MOCK_LIVE_DROP=<file>  when the file exists, the running live stream of the serial in it ends, as when the cloud tunnel drops
@@ -178,6 +179,8 @@ class Handler(BaseHTTPRequestHandler):
             if os.environ.get("MOCK_STATUS_LOG"):
                 with open(os.environ["MOCK_STATUS_LOG"], "a") as f:
                     f.write("status\n")
+            if os.path.exists(os.environ.get("MOCK_STATUS_504", "/nonexistent")):
+                return self.reply(504, {"error": "no report"})
             slow = os.environ.get("MOCK_STATUS_SLOW", "/nonexistent")
             if os.path.exists(slow):
                 with open(slow) as f:

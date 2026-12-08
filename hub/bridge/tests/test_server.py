@@ -984,8 +984,8 @@ class StatusRestartTest(unittest.TestCase):
     def setUp(self):
         self.cloud = mock_cloud.start()
         self.dir = tempfile.TemporaryDirectory()
-        self.starts, self.slow, self.ignore = (os.path.join(self.dir.name, n) for n in ("starts", "slow", "ignore"))
-        env = {"MOCK_STARTS": self.starts, "MOCK_STATUS_SLOW": self.slow, "MOCK_IGNORE_PUSHALL": self.ignore,
+        self.starts, self.slow, self.ignore, self.gone = (os.path.join(self.dir.name, n) for n in ("starts", "slow", "ignore", "gone"))
+        env = {"MOCK_STARTS": self.starts, "MOCK_STATUS_SLOW": self.slow, "MOCK_IGNORE_PUSHALL": self.ignore, "MOCK_STATUS_504": self.gone,
                "DW_STATUS_TIMEOUT": "0.5", "DW_STATUS_DEAD": "1", "DW_STATUS_SAMPLE": "0.3", "DW_PROBE_WAIT": "2",
                "DW_RESTART_BACKOFF": "30", "DW_START_GRACE": "0"}
         self.s = Server(self.cloud, extra_env=env)
@@ -999,6 +999,17 @@ class StatusRestartTest(unittest.TestCase):
     def test_status_that_keeps_timing_out_restarts_the_daemon(self):
         with open(self.slow, "w") as f:
             f.write("3")
+        open(self.ignore, "w").close()
+        end = time.time() + 4
+        while time.time() < end:
+            self.s.req("GET", "/api/status/SERIAL001")
+            time.sleep(0.3)
+        self.assertTrue(wait_for(lambda: count(self.starts) == 2, 15), count(self.starts))
+        self.assertRegex(self.s.logtext(), r"status SERIAL001 failed for \d+s: will probe")
+
+    def test_status_that_answers_504_at_once_restarts_the_daemon(self):
+        # Live 2026-12-08: the daemon sent no MQTT message for hours and answered 504 to every /status call.
+        open(self.gone, "w").close()
         open(self.ignore, "w").close()
         end = time.time() + 4
         while time.time() < end:
