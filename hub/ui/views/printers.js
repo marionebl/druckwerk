@@ -356,7 +356,7 @@ function skipObjects(serial, prev, runId) {
   const nameOf = (id) => names.get(id) || 'Object ' + id;
   const note = h('small', { class: 'muted', 'data-skip-hint': '', style: 'display:block;height:1.4em;line-height:1.4em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, '\u00a0');
   const line = h('small', { class: 'muted', 'data-skip-line': '', style: 'display:block;height:1.4em;line-height:1.4em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, '\u00a0');
-  const toggle = btn('Skip objects', () => mode(!on), '', { 'data-act': 'skip-mode', 'aria-pressed': 'false', style: 'min-width:9em;justify-content:center' });
+  const toggle = btn('Skip objects', () => mode(!on), '', { 'data-act': 'skip-mode', 'aria-pressed': 'false', style: 'width:10em;justify-content:center' });
   const go = btn('Skip 0 objects', async () => {
     const ids = prev.marked();
     const sure = await modal(`Skip ${ids.length} object${ids.length === 1 ? '' : 's'}?`, (close) => h('div', { class: 'body' },
@@ -369,7 +369,7 @@ function skipObjects(serial, prev, runId) {
       prev.setSkipped([...(p?.skipped_objects || []), ...sentIds]);
       render();
     }
-  }, 'danger', { 'data-act': 'skip-go', style: 'min-width:11em;justify-content:center;visibility:hidden' });
+  }, 'danger', { 'data-act': 'skip-go', style: 'width:11em;justify-content:center;visibility:hidden' });
   function mode(next) {
     on = next;
     prev.setPicking(on);
