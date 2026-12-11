@@ -843,19 +843,25 @@ def check_printer_card(page, base, ident, go, shot):
 
 
 def check_print_controls(page, base, ident):
-    """An admin pauses and resumes the running print in one button slot, so the row keeps its size; a user sees no buttons."""
+    """An admin pauses and resumes the running print in one button slot, so the Stop button keeps its place in the card;
+    a user sees no buttons. The place is measured inside the card: the camera above it may still load."""
     page.goto(f"{base}/?as={ident}#/printers/{H2S}")
     page.wait_for_selector("h2:text('Current job')")
     if ident != "admin":
         page.wait_for_timeout(500)
         assert page.locator("[data-act=pause], [data-act=resume], [data-act=stop]").count() == 0, "a user has no print controls"
         return
-    page.wait_for_selector("[data-act=pause]")
-    box = page.locator("[data-act=stop]").bounding_box()
+    page.wait_for_selector("[data-act=pause], [data-act=resume]")
+    if page.locator("[data-act=resume]").count():  # an earlier walk left the mock printer paused
+        page.click("[data-act=resume]")
+        page.wait_for_selector("[data-act=pause]", timeout=8000)
+    place = """() => { const b = document.querySelector('[data-act=stop]'), c = b.closest('section.card');
+        const r = b.getBoundingClientRect(), k = c.getBoundingClientRect(); return [r.x - k.x, r.y - k.y, r.width, r.height]; }"""
+    before = page.evaluate(place)
     page.click("[data-act=pause]")
     page.wait_for_selector("[data-act=resume]", timeout=8000)
-    after = page.locator("[data-act=stop]").bounding_box()
-    assert after == box, "the Stop button moved: %s -> %s" % (box, after)
+    after = page.evaluate(place)
+    assert after == before, "the Stop button moved in its card: %s -> %s" % (before, after)
     page.click("[data-act=resume]")
     page.wait_for_selector("[data-act=pause]", timeout=8000)
     print("print controls: pause and resume work, the row keeps its place")
