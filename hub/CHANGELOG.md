@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.62.0 (unreleased)
+
+- Printer page: an admin of the printer gets Pause/Resume and Stop under the current job. Pause and Resume share one place, so the buttons do not move. Stop asks first; for a Druckwerk job it is the job's Cancel.
+- Resume after an error pause (for example the spaghetti detection) sends the printer's error code and job id, as the vendor slicer's error dialog does, so the printer also clears the error.
+- New routes `POST /api/printers/{serial}/pause|resume|stop` and bridge route `POST /api/resume/<serial>`.
+
 ## 3.61.1
 
 - Bridge: a daemon that answers `/status` with 504 (no report for 180 s) now counts as a failing status, so the watchdog probes the printer and restarts the daemon after 120 s. Before, any HTTP answer counted as good, so the watchdog never ran. Live 2026-12-08: the H2S printed for hours while the page showed it offline.

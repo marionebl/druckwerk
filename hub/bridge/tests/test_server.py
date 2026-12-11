@@ -270,6 +270,19 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(self.s.json("POST", "/api/pause/NOPE", {})[0], 404)
         self.assertEqual(len(self.s.daemon(self.s.base, "/commands")), before + 1)
 
+    def test_05d_resume_command(self):
+        before = len(self.s.daemon(self.s.base, "/commands"))
+        self.assertEqual(self.s.json("POST", "/api/resume/SERIAL001", {})[0], 200)
+        # With the printer's print_error and job id: the payload of the vendor slicer's command_hms_resume (err in decimal).
+        self.assertEqual(self.s.json("POST", "/api/resume/SERIAL001", {"err": 0x0C00C004, "job_id": "123"})[0], 200)
+        cmds = self.s.daemon(self.s.base, "/commands")
+        self.assertEqual(cmds[before:], [
+            {"print": {"command": "resume", "sequence_id": "0", "param": ""}},
+            {"print": {"command": "resume", "sequence_id": "0", "err": str(0x0C00C004), "param": "reserve", "job_id": "123"}}])
+        self.assertEqual(self.s.json("POST", "/api/resume/SERIAL001", {"err": "x"})[0], 400)
+        self.assertEqual(self.s.json("POST", "/api/resume/NOPE", {})[0], 404)
+        self.assertEqual(len(self.s.daemon(self.s.base, "/commands")), before + 2)
+
     def test_05d_stop_command(self):
         before = len(self.s.daemon(self.s.base, "/commands"))
         st, _ = self.s.json("POST", "/api/stop/SERIAL001", {})
@@ -1334,6 +1347,7 @@ class OpenPathsTest(unittest.TestCase):
         self.assertEqual(self.remote("POST", "/api/print", {"serial": "SERIAL001"})[0], 403)
         self.assertEqual(self.remote("POST", "/api/pause/SERIAL001", {"action": "pause"})[0], 403)
         self.assertEqual(self.remote("POST", "/api/stop/SERIAL001", {})[0], 403)
+        self.assertEqual(self.remote("POST", "/api/resume/SERIAL001", {})[0], 403)
         self.assertEqual(self.remote("DELETE", "/api/accounts/a_example_com")[0], 403)
         self.assertEqual(self.remote("GET", "/api/printers")[0], 403)
         self.assertEqual(self.s.json("GET", "/api/printers")[0], 200)  # loopback is unchanged

@@ -1590,6 +1590,31 @@ class App:
     def stop_print(self, serial):
         self.bridge_ok("POST", "/api/stop/" + serial, {}, timeout=60)
 
+    def print_control(self, c, serial, act, states):
+        self.printer_access(c, serial)
+        if self.access.role(c, serial) != "admin":
+            raise Forbidden("rule: only an admin of the printer can %s a print" % act)
+        v = self.printer_status(serial, max_age=60)  # a last good view of the last minute will do: the bridge can be slow
+        if not v or v["status"] not in states:
+            raise HttpError(409, "the printer is %s; nothing to %s" % ((v or {}).get("status") or "not reachable", act))
+        return v
+
+    def post_printer_pause(self, h, m, q, c):
+        self.print_control(c, m.group(1), "pause", ("running", "prepare"))
+        self.bridge_ok("POST", "/api/pause/" + m.group(1), {}, timeout=60)
+        return {"sent": "pause"}
+
+    def post_printer_resume(self, h, m, q, c):
+        v = self.print_control(c, m.group(1), "resume", ("pause",))
+        body = {"err": v["print_error"], "job_id": v["job_id"] or ""} if v.get("print_error") else {}
+        self.bridge_ok("POST", "/api/resume/" + m.group(1), body, timeout=60)
+        return {"sent": "resume"}
+
+    def post_printer_stop(self, h, m, q, c):
+        self.print_control(c, m.group(1), "stop", ("running", "pause", "prepare"))
+        self.stop_print(m.group(1))
+        return {"sent": "stop"}
+
     def post_printer_light(self, h, m, q, c):
         serial = m.group(1)
         self.printer_access(c, serial)
@@ -2181,6 +2206,9 @@ class App:
             ("POST", r"/api/printers/([^/]+)/drying", w(self.post_drying)),
             ("POST", r"/api/printers/([^/]+)/drying/stop", w(self.post_drying_stop)),
             ("POST", r"/api/printers/([^/]+)/light", w(self.post_printer_light)),
+            ("POST", r"/api/printers/([^/]+)/pause", w(self.post_printer_pause)),
+            ("POST", r"/api/printers/([^/]+)/resume", w(self.post_printer_resume)),
+            ("POST", r"/api/printers/([^/]+)/stop", w(self.post_printer_stop)),
             ("POST", r"/api/printers/([^/]+)/plate", w(self.post_printer_plate)),
             ("POST", r"/api/printers/([^/]+)/plate/detect", w(self.post_printer_plate_detect)),
             ("POST", r"/api/printers/([^/]+)/plate/clear", w(self.post_printer_plate_clear)),

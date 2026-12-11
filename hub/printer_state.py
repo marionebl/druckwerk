@@ -200,5 +200,6 @@ def view(p, now):
         "nozzle_temp": nozzle[0], "nozzle_target": nozzle[1], "bed_temp": bed[0], "bed_target": bed[1], "chamber_temp": _chamber(p),
         "task_name": str(p.get("subtask_name") or "") or None,
         "active_tray": active_tray(p, units, ext), "ams": units, "external": ext, "hms": hms(p),
+        "print_error": _int(p.get("print_error")) or None, "job_id": str(p.get("job_id") or "") or None,  # for a resume
         "lights": {str(x.get("node")): x.get("mode") for x in p.get("lights_report") or [] if isinstance(x, dict)},
     }

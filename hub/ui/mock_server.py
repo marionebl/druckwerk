@@ -770,6 +770,18 @@ class H(BaseHTTPRequestHandler):
             else:
                 PRINTERS[r.group(1)]["light"] = b["on"]
             return ok({"on": b["on"]})
+        r = re.fullmatch(r"api/printers/([^/]+)/(pause|resume|stop)", path)
+        if r and m == "POST":
+            if r.group(1) not in visible(ident):
+                raise Err(404, "no such printer")
+            if not admin:
+                raise Err(403, "rule: only an admin of the printer can %s a print" % r.group(2))
+            pr = PRINTERS[r.group(1)]
+            want = {"pause": ("running",), "resume": ("pause",), "stop": ("running", "pause")}[r.group(2)]
+            if pr["status"] not in want:
+                raise Err(409, "the printer is %s; nothing to %s" % (pr["status"], r.group(2)))
+            pr["status"] = {"pause": "pause", "resume": "running", "stop": "idle"}[r.group(2)]
+            return ok({"sent": r.group(2)})
         r = re.fullmatch(r"api/printers/([^/]+)/(camera|cover)", path)
         if r:
             if r.group(1) not in visible(ident):

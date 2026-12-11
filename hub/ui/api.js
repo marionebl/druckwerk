@@ -153,6 +153,8 @@ export const api = {
   // Admin: the plate is empty now; the hub forgets the parts it kept track of.
   clearPlate: (serial) => post(`api/printers/${q(serial)}/plate/clear`, {}),
   setLight: (serial, on) => post(`api/printers/${q(serial)}/light`, { on }),
+  // act: pause | resume | stop. Resume after an error also clears the error on the printer.
+  printControl: (serial, act) => post(`api/printers/${q(serial)}/${act}`, {}),
   dryNow: (serial, body) => post(`api/printers/${q(serial)}/drying`, { ...body, confirmed: true }),
   stopDrying: (serial, ams_id) => post(`api/printers/${q(serial)}/drying/stop`, { ams_id }),
   queueDry: (body) => post('api/queue', { ...body, kind: 'dry' }),
