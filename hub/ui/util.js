@@ -45,6 +45,7 @@ const ICONS = {
   bulb: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.6.6 1 1.5 1 2.5h6c0-1 .4-1.9 1-2.5A6 6 0 0 0 12 3z',
   layers: 'M12 4l9 5-9 5-9-5zM3 14l9 5 9-5',
   user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 20a8 8 0 0 1 16 0',
+  play: 'M8 5v14l11-7z', pause: 'M9 5v14M15 5v14',
 };
 export function icon(name, size = 20) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

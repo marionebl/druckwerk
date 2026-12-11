@@ -842,6 +842,25 @@ def check_printer_card(page, base, ident, go, shot):
     page.goto(f"{base}/?as={ident}")
 
 
+def check_print_controls(page, base, ident):
+    """An admin pauses and resumes the running print in one button slot, so the row keeps its size; a user sees no buttons."""
+    page.goto(f"{base}/?as={ident}#/printers/{H2S}")
+    page.wait_for_selector("h2:text('Current job')")
+    if ident != "admin":
+        page.wait_for_timeout(500)
+        assert page.locator("[data-act=pause], [data-act=resume], [data-act=stop]").count() == 0, "a user has no print controls"
+        return
+    page.wait_for_selector("[data-act=pause]")
+    box = page.locator("[data-act=stop]").bounding_box()
+    page.click("[data-act=pause]")
+    page.wait_for_selector("[data-act=resume]", timeout=8000)
+    after = page.locator("[data-act=stop]").bounding_box()
+    assert after == box, "the Stop button moved: %s -> %s" % (box, after)
+    page.click("[data-act=resume]")
+    page.wait_for_selector("[data-act=pause]", timeout=8000)
+    print("print controls: pause and resume work, the row keeps its place")
+
+
 def check_light_instant(page, base, ident):
     """The chamber light switch flips on click, while the command takes 3 s and the printer reports the state 6 s later;
     it does not flip back in between. Both switches of the printer page show the same state."""
@@ -1550,6 +1569,9 @@ def walk(page, ident, base, shot, inject):
     if ONLY == "printerhistory":
         check_printer_history(page, base, ident)
         return
+    if ONLY == "controls":
+        check_print_controls(page, base, ident)
+        return
     if ONLY == "light":
         if ident == "admin":
             check_light_instant(page, base, ident)
@@ -1677,7 +1699,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shots")
     ap.add_argument("--scale", type=float, default=1, help="deviceScaleFactor of the screenshots")
-    ap.add_argument("--only", choices=["cache", "reslice", "panel", "download", "preview", "printerhistory", "offline", "light", "plates", *P9], help="run one check only")
+    ap.add_argument("--only", choices=["controls", "cache", "reslice", "panel", "download", "preview", "printerhistory", "offline", "light", "plates", *P9], help="run one check only")
     ap.add_argument("--port", type=int, default=18099, help="port of the mock server")
     ap.add_argument("--inject-absolute", action="store_true")
     ap.add_argument("--base-url")

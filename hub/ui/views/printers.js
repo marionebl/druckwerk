@@ -6,7 +6,7 @@ import { statusPill, isPrinting, hmsBanners, amsBlock, temps, timeLeft, finishAt
 import { stepsView, watchStart } from './progress.js';
 import { gcodePreview } from './preview.js';
 import { entry } from './history.js';
-import { jobRow, clearRow, plateSure, startLines, platePicker, plateForStart, PLATES } from './jobrow.js';
+import { jobRow, clearRow, plateSure, startLines, platePicker, plateForStart, PLATES, confirmCancel, cancelledText } from './jobrow.js';
 
 export async function mount(ctx, root, [serial]) {
   if (!ctx.me.setup_done && !ctx.isAdmin()) {
@@ -352,7 +352,30 @@ function historyCard(ctx, serial, hist) {
         : h('p', { class: 'muted' }, ctx.isAdmin() ? 'No prints on this printer yet.' : 'You have no prints on this printer yet.'));
 }
 
-function jobCard(p) {
+// Pause and Resume share one slot, so the row keeps its size when the state flips. Stop of a Druckwerk job goes
+// through the queue's cancel, which also ends the job.
+function printControls(ctx, p, refresh) {
+  if (!ctx.canManage(p.serial) || !p.online) return null;
+  const paused = p.status === 'pause';
+  const j = p.current_job;
+  const toggle = btn(paused ? [icon('play', 16), 'Resume'] : [icon('pause', 16), 'Pause'], async (e) => {
+    e.currentTarget.disabled = true;
+    if (await attempt(() => api.printControl(p.serial, paused ? 'resume' : 'pause'), paused ? 'Resume sent' : 'Pause sent')) refresh();
+  }, paused ? 'primary' : '', { 'data-act': paused ? 'resume' : 'pause', style: 'min-width:9em;justify-content:center' });
+  const stop = btn('Stop', async () => {
+    if (j) {
+      if (await confirmCancel(j) && await attempt(() => api.jobAction(j.id, 'cancel'), cancelledText(j))) refresh();
+      return;
+    }
+    const sure = await modal('Stop this print?', (close) => h('div', { class: 'body' },
+      h('p', { style: 'margin:0' }, `${p.task_name || 'The print'} stops on the printer. A stopped print cannot be resumed.`),
+      h('div', { class: 'row', style: 'gap:8px' }, btn('Stop print', () => close(true), 'danger'), btn('Keep printing', () => close(false)))));
+    if (sure && await attempt(() => api.printControl(p.serial, 'stop'), 'Print stopped')) refresh();
+  }, 'danger', { 'data-act': 'stop' });
+  return h('div', { class: 'row', style: 'gap:8px;margin-top:12px' }, toggle, stop);
+}
+
+function jobCard(ctx, p, refresh) {
   const j = p.current_job;
   if (p.start) return h('section', { class: 'card' }, h('h2', null, 'Starting the print'), stepsView(p.start));
   if (!isPrinting(p)) {
@@ -367,7 +390,8 @@ function jobCard(p) {
         h('div', { class: 'big' }, timeLeft(p)),
         h('small', null, p.end_time ? 'Finishes at ' + clock(p.end_time) : ''),
         j && h('small', null, `Started by ${j.owner_name}`),
-        h('small', null, p.stage && p.stage !== 'printing' ? p.stage : ''))));
+        h('small', null, p.stage && p.stage !== 'printing' ? p.stage : ''))),
+    printControls(ctx, p, refresh));
 }
 
 // Drying presets of the vendor filament profiles (first entry, the AMS 2 Pro column), capped by the unit's maximum.
@@ -487,7 +511,7 @@ function draw(ctx, body, { camHost, model, recent }, p, mine, refresh, printers,
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, p.name), h('div', { class: 'sub' }, `${p.model} · ${p.serial.slice(0, 4)}…${p.serial.slice(-3)}`)), statusPill(p)),
     h('div', { class: 'stack', style: 'margin-bottom:16px' }, hmsBanners(p.hms)),
     h('div', { class: 'cols' },
-      h('div', { class: 'stack' }, camHost, jobCard(p), model, ctx.canManage(p.serial) && startNext(ctx, p, mine, refresh, printers)),
+      h('div', { class: 'stack' }, camHost, jobCard(ctx, p, refresh), model, ctx.canManage(p.serial) && startNext(ctx, p, mine, refresh, printers)),
       h('div', { class: 'stack' },
         h('section', { class: 'card' }, h('h2', null, 'Temperatures'), p.online ? temps(p) : h('p', { class: 'muted' }, p.online === null ? 'Connecting to the printer…' : 'No data while offline.'),
           p.nozzle && h('small', { class: 'muted', id: 'nozzle-installed', style: 'display:block;margin-top:8px' }, 'Installed nozzle: ' + nozzleName(p.nozzle)),
