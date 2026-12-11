@@ -1250,6 +1250,17 @@ def post_resume(h, m, body):
     send_command(h, acc, serial, [{"print": payload}])
 
 
+def post_skip(h, m, body):
+    serial, acc = m.group(1), owner(m.group(1))
+    if not acc:
+        return h.send(404, {"error": "unknown printer"})
+    ids = body.get("objects") if isinstance(body, dict) else None
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 64 or any(isinstance(i, bool) or not isinstance(i, int) or i <= 0 for i in ids):
+        return h.send(400, {"error": "Body must be {\"objects\": [<identify_id>, ...]}, 1 to 64 positive integers."})
+    # The vendor slicer's command_task_partskip; the ids are the identify_id of the 3MF's objects.
+    send_command(h, acc, serial, [{"print": {"command": "skip_objects", "sequence_id": "0", "obj_list": ids}}])
+
+
 # print_speed params of the vendor slicer and the vendor HA integration.
 SPEED_LEVELS = {"silent": "1", "standard": "2", "sport": "3", "ludicrous": "4"}
 
@@ -1475,6 +1486,7 @@ ROUTES = [
     ("POST", r"/api/pause/" + SER, post_pause, MAX_SMALL_BODY),
     ("POST", r"/api/stop/" + SER, post_stop, MAX_SMALL_BODY),
     ("POST", r"/api/resume/" + SER, post_resume, MAX_SMALL_BODY),
+    ("POST", r"/api/skip/" + SER, post_skip, MAX_SMALL_BODY),
     ("POST", r"/api/speed/" + SER, post_speed, MAX_SMALL_BODY),
     ("POST", r"/api/ams/" + SER + r"/drying", post_drying, MAX_SMALL_BODY),
     ("POST", r"/api/ams/" + SER + r"/drying/stop", post_drying_stop, MAX_SMALL_BODY),

@@ -45,7 +45,7 @@ export function parse(text) {
   };
   const objectOf = (key) => {
     let o = objIds.get(key);
-    if (o === undefined) { o = objIds.size; objIds.set(key, o); objBox[o] = [1e9, 1e9, -1e9, -1e9]; }
+    if (o === undefined) { o = objIds.size; objIds.set(key, o); objBox[o] = [1e9, 1e9, -1e9, -1e9, -1e9]; }
     return o;
   };
   const seg = (f, x0, y0, z0, x1, y1, z1, extrusion) => {
@@ -59,7 +59,7 @@ export function parse(text) {
     if (z1 < bbox[4]) bbox[4] = z1; if (z1 > bbox[5]) bbox[5] = z1;
     if (obj >= 0) {
       const b = objBox[obj];
-      b[0] = Math.min(b[0], x0, x1); b[1] = Math.min(b[1], y0, y1); b[2] = Math.max(b[2], x0, x1); b[3] = Math.max(b[3], y0, y1);
+      b[0] = Math.min(b[0], x0, x1); b[1] = Math.min(b[1], y0, y1); b[2] = Math.max(b[2], x0, x1); b[3] = Math.max(b[3], y0, y1); b[4] = Math.max(b[4], z1);
     }
   };
 
@@ -136,7 +136,8 @@ export function parse(text) {
   for (let l = 0; l < nl; l++) if (has[l]) { layers.push(layerZ[l]); layerIndex.push(l); }
 
   const list = [...groups.values()].map((g) => ({ feature: g.feature, object: g.object, positions: g.buf.slice(0, g.n), layerStart: Uint32Array.from(g.layerStart) }));
-  const objects = [...objIds.values()].filter((o) => objBox[o][2] > -1e8).map((o) => ({ id: o, box: objBox[o] }));
+  // label is the printer's own id of the object (the slicer's identify_id), kept for skipping it on the printer.
+  const objects = [...objIds].filter(([, o]) => objBox[o][2] > -1e8).map(([key, o]) => ({ id: o, label: /^\d+$/.test(key) ? +key : null, box: objBox[o] }));
   return { layers, layerIndex, groups: list, objects, bbox, segments, plate: plateOf(text) };
 }
 

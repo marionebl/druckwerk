@@ -8,6 +8,7 @@ once and checks the plate again every 5 minutes. A failed start holds the job un
 import http.client
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -68,15 +69,33 @@ def leftover_prompt(parts, bed):
     for k, group in enumerate(jobs.values(), 1):
         hx, hy = [p[0] for g in group for p in g["hull"]], [p[1] for g in group for p in g["hull"]]
         cx, cy = (min(hx) + max(hx)) / 2 - x0, (min(hy) + max(hy)) / 2 - y0
-        side = "left" if cx < w / 3 else "right" if cx > 2 * w / 3 else "middle"
-        depth = "front" if cy < d / 3 else "back" if cy > 2 * d / 3 else "middle"
-        where = "in the middle" if side == depth == "middle" else "at the " + " ".join(w for w in (depth, side) if w != "middle")
+        where = place(cx, cy, w, d)
         lines.append("%d. %s: %s, centre %d mm from the left edge and %d mm from the front edge, %d mm wide, %d mm deep, %d mm tall"
                      % (k, group[0]["name"], where, cx, cy, max(hx) - min(hx), max(hy) - min(hy), max(g["z"] for g in group)))
     return (PROMPT + " Parts of earlier prints stay on the plate on purpose; do not count them as objects. The plate is %d mm wide "
             "(x) and %d mm deep (y); x = 0 is the left edge and y = 0 the front edge, seen from the printer front. The parts: "
             "%s. Answer empty when nothing else of print size is on the plate. Set bare to yes only when the plate is completely "
             "free, these parts included." % (w, d, "; ".join(lines)))
+
+
+def place(cx, cy, w, d):
+    """A place on the plate in words, seen from the printer front: "at the back right", "in the middle"."""
+    side = "left" if cx < w / 3 else "right" if cx > 2 * w / 3 else "middle"
+    depth = "front" if cy < d / 3 else "back" if cy > 2 * d / 3 else "middle"
+    return "in the middle" if side == depth == "middle" else "at the " + " ".join(x for x in (depth, side) if x != "middle")
+
+
+FAILED_PROMPT = (
+    "This is a frame from the chamber camera of a 3D printer during a print with several objects. The printer's own "
+    "camera check reported a possible failure, such as spaghetti (loose strands of filament), an object that came loose "
+    "or moved, or a blob on the nozzle. The plate is %d mm wide (x) and %d mm deep (y); x = 0 is the left edge and y = 0 "
+    "the front edge, seen from the printer front. The camera looks at the plate from the front. The objects: %s. "
+    "Name the objects that are failing or caused the failure, by their numbers, comma separated, or none when every "
+    "object looks fine. Name an object only when you see the failure at its place.")
+FAILED_STRUCTURE = {
+    "failed": {"description": "numbers of the failing objects, comma separated, or none", "required": True, "selector": {"text": {}}},
+    "reason": {"description": "one short sentence on what you see", "required": True, "selector": {"text": {}}},
+}
 
 
 def log(msg):
@@ -260,15 +279,7 @@ class AutoStart:
                 time.sleep(LIGHT_SETTLE)
             except Exception as e:  # noqa: BLE001 - the model still judges the frame
                 log("%s: light: %s" % (serial, e))
-            jpeg = self.frame(serial)
-            name = "autostart-%s-%d.jpg" % (serial, at)
-            os.makedirs(self.app.media_dir, exist_ok=True)
-            with open(os.path.join(self.app.media_dir, name), "wb") as f:
-                f.write(jpeg)
-            old = sorted(n for n in os.listdir(self.app.media_dir) if n.startswith("autostart-%s-" % serial))
-            for n in old[:-IMAGE_KEEP]:
-                os.remove(os.path.join(self.app.media_dir, n))
-            image = "media-source://media_source/local/%s/%s" % (os.path.basename(self.app.media_dir), name)
+            image = self.save_frame(serial, "autostart", at)
             entity = self.ai_task()
             if not entity:
                 return {"result": "error", "reason": "Home Assistant has no AI task entity", "at": at, "image": image}
@@ -284,6 +295,40 @@ class AutoStart:
                     "plate_reason": str(data.get("plate_reason") or "no reason given")[:300], "bare": data.get("bare") == "yes"}
         except Exception as e:  # noqa: BLE001 - no answer is not an empty plate
             return {"result": "error", "reason": str(e) or e.__class__.__name__, "at": at, "image": None}
+
+    def failed_objects(self, serial, objects, bed):
+        """{ids, reason, image}: the objects (id, name, box [x0, y0, x1, y1] in bed mm, z) that a camera frame shows failing."""
+        at = self.app.clock()
+        image = self.save_frame(serial, "skipcheck", at)
+        entity = self.ai_task()
+        if not entity:
+            raise RuntimeError("Home Assistant has no AI task entity")
+        xs, ys = [p[0] for p in bed], [p[1] for p in bed]
+        x0, y0, w, d = min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)
+        lines = []
+        for o in objects:
+            cx, cy = (o["box"][0] + o["box"][2]) / 2 - x0, (o["box"][1] + o["box"][3]) / 2 - y0
+            lines.append("%d: %s, %s, centre %d mm from the left edge and %d mm from the front edge, %d mm wide, %d mm deep, %d mm tall"
+                         % (o["id"], o["name"], place(cx, cy, w, d), cx, cy, o["box"][2] - o["box"][0], o["box"][3] - o["box"][1], o["z"]))
+        answer = self.app.ha.call_service("ai_task", "generate_data", {
+            "entity_id": entity, "task_name": "Druckwerk failed objects", "instructions": FAILED_PROMPT % (w, d, "; ".join(lines)),
+            "structure": FAILED_STRUCTURE, "attachments": [{"media_content_id": image, "media_content_type": "image/jpeg"}]}, response=True)
+        data = ((answer or {}).get("service_response") or {}).get("data") or {}
+        known = {o["id"] for o in objects}
+        ids = sorted({int(t) for t in re.findall(r"\d+", str(data.get("failed") or ""))} & known)
+        return {"ids": ids, "reason": str(data.get("reason") or "no reason given")[:300], "image": image}
+
+    def save_frame(self, serial, prefix, at):
+        """A fresh camera frame in the media folder (the newest IMAGE_KEEP per prefix stay), as a media source id."""
+        jpeg = self.frame(serial)
+        name = "%s-%s-%d.jpg" % (prefix, serial, at)
+        os.makedirs(self.app.media_dir, exist_ok=True)
+        with open(os.path.join(self.app.media_dir, name), "wb") as f:
+            f.write(jpeg)
+        old = sorted(n for n in os.listdir(self.app.media_dir) if n.startswith("%s-%s-" % (prefix, serial)))
+        for n in old[:-IMAGE_KEEP]:
+            os.remove(os.path.join(self.app.media_dir, n))
+        return "media-source://media_source/local/%s/%s" % (os.path.basename(self.app.media_dir), name)
 
     def apply_plate(self, serial, check):
         """Store the detected plate in the registry when the model is sure (True then). A medium or low guess, or a plate

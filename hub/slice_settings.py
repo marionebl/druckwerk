@@ -76,6 +76,22 @@ def info(z):
     return plate, slots
 
 
+def objects(path):
+    """[{id, name}] of the first plate in slice_info.config (the plate the preview shows); [] when it lists none.
+    The id is the identify_id the printer takes to skip an object."""
+    with zipfile.ZipFile(path) as z:
+        try:
+            root = ET.fromstring(files.read_member(z, "Metadata/slice_info.config", files.CONFIG_MAX))
+        except (KeyError, ET.ParseError):
+            return []
+    plate = root.find("plate")
+    out = []
+    for o in plate.iterfind("object") if plate is not None else ():
+        if (o.get("identify_id") or "").isdigit() and int(o.get("identify_id")) > 0:
+            out.append({"id": int(o.get("identify_id")), "name": (o.get("name") or "").strip() or "Object " + o.get("identify_id")})
+    return out
+
+
 def value(s, key, unit, slots):
     if key.startswith("@"):
         fam = BED_KEYS.get(s.get("curr_bed_type"))

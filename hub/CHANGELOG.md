@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.63.0 (unreleased)
+
+- Skip objects of the running print: an admin of the printer turns on "Skip objects" in the "Current print in 3D" card, clicks objects in the 3D view to select or deselect them, and confirms. The printer stops printing those objects; the rest goes on. Skipped objects show grey and their names stay listed.
+- When the mode turns on, a camera frame and the objects' places on the plate go to the Home Assistant AI task, which pre-marks the objects it sees failing (for example spaghetti). The person changes the selection before the skip.
+- New routes `POST /api/printers/{serial}/skip`, `POST /api/printers/{serial}/skip/suggest`, `GET /api/history/{id}/objects`, bridge route `POST /api/skip/<serial>`; the printer list has `skipped_objects`.
+
 ## 3.62.0 (unreleased)
 
 - Printer page: an admin of the printer gets Pause/Resume and Stop under the current job. Pause and Resume share one place, so the buttons do not move. Stop asks first; for a Druckwerk job it is the job's Cancel.

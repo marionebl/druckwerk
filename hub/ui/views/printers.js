@@ -281,7 +281,7 @@ async function detail(ctx, root, serial) {
   const body = h('div');
   const camHost = h('div');
   // The 3D view and the history excerpt live outside the 5 s redraw: the canvas keeps its view, and they load once a minute.
-  const model = currentModel(), recent = h('div');
+  const model = currentModel(ctx), recent = h('div');
   let p = null, hist = null;
   root.append(h('a', { class: 'btn sm', href: '#/printers', style: 'margin-bottom:12px' }, icon('back', 16), 'Printers'), body);
   // The history is cached for a minute on the hub, so a faster poll gives nothing new.
@@ -312,14 +312,15 @@ async function detail(ctx, root, serial) {
 
 // The running print in 3D, from the G-code of its history item (the same file as the History detail's preview).
 // The item appears when the cloud lists the print, up to a minute after the start. The preview loads once per print.
-function currentModel() {
+function currentModel(ctx) {
   const box = h('div');
-  let shown = null;
+  let shown = null, skipUi = null;
   const note = (text) => h('p', { class: 'muted', style: 'margin:0' }, text);
   const card = (...kids) => h('section', { class: 'card stack', style: 'gap:10px' }, h('h2', { style: 'margin:0' }, 'Current print in 3D'), ...kids);
   return {
     box,
     sync(p, hist) {
+      skipUi?.update(p);
       const own = p.role === 'admin';  // printer admins see every print of the printer in the history, others only their own
       const run = isPrinting(p) && hist?.items?.find((t) => t.status === 'running');
       const key = !isPrinting(p) ? 'idle' : run ? 'id:' + run.id : hist ? 'wait' : 'loading';
@@ -331,14 +332,87 @@ function currentModel() {
         : hist ? 'The 3D view shows when the history lists this print, up to a minute after the start.' + (own ? '' : ' You see only your own prints.')
           : 'Loading the 3D view…')));
       const msg = note('Loading the 3D view…'), view = card(msg);
+      skipUi = null;
       clear(box, view);
       api.historyGcode(run.id).then((text) => {
         if (shown !== key) return;
         const prev = gcodePreview();
         prev.dataset.task = run.id;
-        msg.replaceWith(h('a', { href: '#/history/' + encodeURIComponent(run.id) }, run.job?.name || run.title || 'This print'), prev);
+        skipUi = ctx.canManage(p.serial) ? skipObjects(p.serial, prev, run.id) : null;
+        skipUi?.update(p);
+        msg.replaceWith(h('a', { href: '#/history/' + encodeURIComponent(run.id) }, run.job?.name || run.title || 'This print'), prev, skipUi?.node);
         return prev.load(text, { placement: run.job?.placement });
       }).catch(() => { if (shown === key) msg.textContent = 'No file is stored for this print, so there is no 3D view.'; });
+    },
+  };
+}
+
+// Pick objects of the running print in the 3D view and tell the printer to stop printing them. The toggle, the button
+// and the line keep their space in every state, so the card does not jump. Objects the printer already skipped are
+// grey and cannot be picked; prev.setMarked(ids) pre-marks objects from outside.
+function skipObjects(serial, prev, runId) {
+  let on = false, p = null, names = new Map(), sentIds = [], hint = '';
+  api.historyObjects(runId).then((r) => { names = new Map(r.objects.map((o) => [o.id, o.name])); render(); }).catch(() => {});
+  const nameOf = (id) => names.get(id) || 'Object ' + id;
+  const note = h('small', { class: 'muted', 'data-skip-hint': '', style: 'display:block;height:1.4em;line-height:1.4em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, '\u00a0');
+  const line = h('small', { class: 'muted', 'data-skip-line': '', style: 'display:block;height:1.4em;line-height:1.4em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, '\u00a0');
+  const toggle = btn('Skip objects', () => mode(!on), '', { 'data-act': 'skip-mode', 'aria-pressed': 'false', style: 'min-width:9em;justify-content:center' });
+  const go = btn('Skip 0 objects', async () => {
+    const ids = prev.marked();
+    const sure = await modal(`Skip ${ids.length} object${ids.length === 1 ? '' : 's'}?`, (close) => h('div', { class: 'body' },
+      h('p', { style: 'margin:0' }, 'The printer stops printing these objects. This cannot be undone.'),
+      h('ul', { style: 'margin:0' }, ids.map((i) => h('li', null, nameOf(i)))),
+      h('div', { class: 'row', style: 'gap:8px' }, btn('Skip objects', () => close(true), 'danger', { 'data-act': 'skip-confirm' }), btn('Keep printing', () => close(false)))));
+    if (sure && await attempt(() => api.skipObjects(serial, ids), 'Skip sent')) {
+      sentIds = [...sentIds, ...ids];  // the printer reports them at its next status
+      mode(false);
+      prev.setSkipped([...(p?.skipped_objects || []), ...sentIds]);
+      render();
+    }
+  }, 'danger', { 'data-act': 'skip-go', style: 'min-width:11em;justify-content:center;visibility:hidden' });
+  function mode(next) {
+    on = next;
+    prev.setPicking(on);
+    if (!on) prev.setMarked([]);
+    hint = '';
+    render();
+    if (on) suggest();
+  }
+  // The camera check pre-marks the objects it sees failing; a pick by the person meanwhile wins.
+  async function suggest() {
+    const objects = prev.objectBoxes().filter((o) => !(p?.skipped_objects || []).includes(o.id) && !sentIds.includes(o.id));
+    const bed = prev.bed();
+    if (objects.length < 2 || !bed) return;
+    hint = 'Checking the camera for failed objects…';
+    render();
+    let r = null;
+    try { r = await api.suggestSkip(serial, objects.map((o) => ({ ...o, name: nameOf(o.id) })), bed); } catch (e) { hint = 'The camera check failed: ' + e.message; }
+    if (!on) return;
+    if (r) {
+      if (!prev.marked().length) prev.setMarked(r.ids);
+      hint = r.ids.length ? `The camera check suggests ${r.ids.map(nameOf).join(', ')}: ${r.reason}` : `The camera check sees no failed object: ${r.reason}`;
+    }
+    render();
+  }
+  function render() {
+    const ids = prev.marked(), skipped = [...new Set([...(p?.skipped_objects || []), ...sentIds])];
+    toggle.setAttribute('aria-pressed', String(on)); toggle.textContent = on ? 'Cancel' : 'Skip objects';
+    go.textContent = `Skip ${ids.length} object${ids.length === 1 ? '' : 's'}`;
+    go.style.visibility = on && ids.length ? 'visible' : 'hidden';
+    line.textContent = on ? (ids.length ? 'Selected: ' + ids.map(nameOf).join(', ') : 'Click objects in the 3D view to select them.')
+      : skipped.length ? 'Skipped: ' + skipped.map(nameOf).join(', ') : '\u00a0';
+    note.textContent = on && hint ? hint : '\u00a0';
+    note.title = note.textContent;
+  }
+  prev.onPick = render;
+  return {
+    node: h('div', { class: 'stack', style: 'gap:6px' }, h('div', { class: 'row', style: 'gap:8px' }, toggle, go), line, note),
+    update(next) {
+      p = next;
+      toggle.disabled = !(p.status === 'running' || p.status === 'pause');
+      if (toggle.disabled && on) on = false, prev.setPicking(false), prev.setMarked([]);
+      prev.setSkipped([...(p.skipped_objects || []), ...sentIds]);
+      render();
     },
   };
 }

@@ -6,6 +6,8 @@ const FEATURE = { 'Outer wall': '#ff8a3d', 'Inner wall': '#ffd166', 'Sparse infi
   'Floating vertical shell': '#a98467', 'Internal Bridge': '#38b000', 'Custom': '#9aa5b1', 'Brim': '#adb5bd', 'Skirt': '#adb5bd', 'Gap infill': '#f4a261', 'Overhang wall': '#2a9d8f', 'Prime tower': '#6c757d' };
 const TRAVEL = 'Travel';
 const color = (f) => (f === TRAVEL ? '#6b7683' : FEATURE[f] || '#dddddd');
+// Colours of an object picked for skipping on the printer and of one the printer already skipped.
+const TINT = { pick: '#ff3b30', skipped: '#59616b' };
 const BG = 0x15181c;
 const HOME = { az: -0.6, el: 0.62 };
 
@@ -86,9 +88,10 @@ export function gcodePreview() {
     h('div', { class: 'row tools' }, resetBtn, travelBtn, modelBtn, partsBtn, oneBtn), label, range,
     h('label', { class: 'explode' }, h('small', null, 'Explode'), explode, explodeNote), legend, legend2);
 
-  const S = { from: 0, to: 0, one: false, travel: false, model: true, parts: true, keep: true, explode: 0, off: new Set() };
+  const S = { from: 0, to: 0, one: false, travel: false, model: true, parts: true, keep: true, explode: 0, off: new Set(), pick: false, marked: new Set(), skipped: new Set() };
   let P = null, off = [0, 0], partsGrp = null, keepGrp = null, prisms = [], extra = [];  // placement, its shift, and what it draws
-  let T, renderer, scene, camera, world, meshes = [], solids = [], solidData = null, clip = [], R = null, plateC = [0, 0], objC = new Map(), dirty = false, gone = false;
+  let T, renderer, scene, camera, world, meshes = [], solids = [], solidData = null, clip = [], R = null, plateC = [0, 0], objC = new Map(), objLabel = new Map(), zmax = 1, dirty = false, gone = false;
+  const mats = new Map();
   const view = { az: HOME.az, el: HOME.el, r: 300, tx: 0, ty: 0, tz: 0 };
   let home = { ...view }, ro = null, fit = null, fitted = false;
 
@@ -200,12 +203,30 @@ export function gcodePreview() {
       const g = m.userData.g, ls = g.layerStart, s = ls[a], e = ls[b + 1];
       m.geometry.setDrawRange(s * 2, (e - s) * 2);
       m.visible = e > s && !S.off.has(g.feature) && (g.feature !== TRAVEL || S.travel);
+      if (g.feature !== TRAVEL) m.material = mat(g.feature, markOf(g.object));
       const c = objC.get(g.object);
       m.position.set(off[0] + (c ? (c[0] - plateC[0]) * k : 0), off[1] + (c ? (c[1] - plateC[1]) * k : 0), 0);
     }
+    node.dataset.marked = [...S.marked].sort((p, q) => p - q).join(',');
     for (const b2 of legend.children) b2.setAttribute('aria-pressed', String(!S.off.has(b2.dataset.f)));
     draw();
   }
+
+  // Darker low layers, brighter top: a depth cue that needs no extra vertex data. st is '' or a TINT key.
+  function mat(f, st = '') {
+    const k = f + st;
+    if (!mats.has(k)) {
+      const n = parseInt((st ? TINT[st] : color(f)).slice(1), 16); // raw sRGB: the shader writes straight to the canvas
+      mats.set(k, new T.ShaderMaterial({
+        uniforms: { uC: { value: new T.Vector3(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255) }, uZ: { value: zmax }, uA: { value: f === TRAVEL ? 0.45 : 1 } },
+        vertexShader: 'varying float vH; uniform float uZ; void main(){ vH = position.z / uZ; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+        fragmentShader: 'uniform vec3 uC; uniform float uA; varying float vH; void main(){ gl_FragColor = vec4(uC * (0.62 + 0.38 * vH), uA); }',
+        transparent: f === TRAVEL, depthWrite: f !== TRAVEL,
+      }));
+    }
+    return mats.get(k);
+  }
+  const markOf = (o) => { const l = objLabel.get(o); return l == null ? '' : S.skipped.has(l) ? 'skipped' : S.marked.has(l) ? 'pick' : ''; };
 
   // The placed STL of each object (bed coordinates, like the G-code), as a translucent shaded mesh.
   function addModel() {
@@ -266,8 +287,29 @@ export function gcodePreview() {
     if (hit) { tip.textContent = hit.object.userData.name; tip.style.left = e.clientX - b.left + 'px'; tip.style.top = e.clientY - b.top + 'px'; }
   }
 
+  // Click an object to mark it for skipping: the ray meets the horizontal plane at half the object's height, and the
+  // object whose box holds the point (nearest to the camera) is the one. A drag is an orbit, not a click.
+  function pickAt(e) {
+    const b = canvas.getBoundingClientRect();
+    ray.r ||= new T.Raycaster(); ray.v ||= new T.Vector2();
+    ray.v.set(((e.clientX - b.left) / b.width) * 2 - 1, -(((e.clientY - b.top) / b.height) * 2 - 1));
+    ray.r.setFromCamera(ray.v, camera);
+    const { origin: o, direction: d } = ray.r.ray, k = scale();
+    let best = null, bt = Infinity;
+    for (const ob of R.objects) {
+      if (ob.label == null || S.skipped.has(ob.label) || Math.abs(d.y) < 1e-6) continue;
+      const t = (ob.box[4] / 2 - o.y) / d.y, c = objC.get(ob.id);
+      if (t <= 0 || t >= bt) continue;
+      const x = o.x + t * d.x - off[0] - (c[0] - plateC[0]) * k, y = -(o.z + t * d.z) - off[1] - (c[1] - plateC[1]) * k, m = 2;
+      if (x >= ob.box[0] - m && x <= ob.box[2] + m && y >= ob.box[1] - m && y <= ob.box[3] + m) { best = ob; bt = t; }
+    }
+    if (!best) return;
+    S.marked.has(best.label) ? S.marked.delete(best.label) : S.marked.add(best.label);
+    sync(); node.onPick?.([...S.marked]);
+  }
+
   async function build(res, t0) {
-    R = res; T = await loadThree();
+    R = res; zmax = Math.max(R.bbox[5], 1); T = await loadThree();
     if (gone) return;
     try { renderer = new T.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true }); }
     catch { label.textContent = 'The 3D preview needs WebGL, which this browser does not offer.'; return; }
@@ -278,7 +320,7 @@ export function gcodePreview() {
     // The G-code file is unshifted; the job prints at (dx, dy), so the paths and the fit follow the placement.
     const left = (P?.leftovers || []).filter((l) => l.hull?.length >= 3);
     off = [P?.dx || 0, P?.dy || 0];
-    const bb = R.bbox, zmax = Math.max(bb[5], 1), seen = [[bb[0] + off[0], bb[1] + off[1]], [bb[2] + off[0], bb[3] + off[1]], ...left.flatMap((l) => l.hull)];
+    const bb = R.bbox, seen = [[bb[0] + off[0], bb[1] + off[1]], [bb[2] + off[0], bb[3] + off[1]], ...left.flatMap((l) => l.hull)];
     const sx = seen.map((p) => p[0]), sy = seen.map((p) => p[1]), m0 = [Math.min(...sx), Math.min(...sy)], m1 = [Math.max(...sx), Math.max(...sy)];
     const own = P?.bed?.length >= 3 ? P.bed : R.plate;
     const plate = own || [[m0[0] - 10, m0[1] - 10], [m1[0] + 10, m0[1] - 10], [m1[0] + 10, m1[1] + 10], [m0[0] - 10, m1[1] + 10]];
@@ -295,28 +337,14 @@ export function gcodePreview() {
     for (let gy = Math.ceil(Math.min(...py) / 50) * 50; gy < Math.max(...py); gy += 50) grid.push(new T.Vector3(Math.min(...px), gy, -0.04), new T.Vector3(Math.max(...px), gy, -0.04));
     world.add(new T.LineSegments(new T.BufferGeometry().setFromPoints(grid), new T.LineBasicMaterial({ color: 0x2f3640 })));
 
-    // Darker low layers, brighter top: a depth cue that needs no extra vertex data.
-    const mats = new Map();
-    const mat = (f) => {
-      if (!mats.has(f)) {
-        const n = parseInt(color(f).slice(1), 16); // raw sRGB: the shader writes straight to the canvas
-        mats.set(f, new T.ShaderMaterial({
-          uniforms: { uC: { value: new T.Vector3(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255) }, uZ: { value: zmax }, uA: { value: f === TRAVEL ? 0.45 : 1 } },
-          vertexShader: 'varying float vH; uniform float uZ; void main(){ vH = position.z / uZ; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-          fragmentShader: 'uniform vec3 uC; uniform float uA; varying float vH; void main(){ gl_FragColor = vec4(uC * (0.62 + 0.38 * vH), uA); }',
-          transparent: f === TRAVEL, depthWrite: f !== TRAVEL,
-        }));
-      }
-      return mats.get(f);
-    };
     for (const g of R.groups) {
       const geo = new T.BufferGeometry();
       geo.setAttribute('position', new T.BufferAttribute(g.positions, 3));
-      const m = new T.LineSegments(geo, mat(g.feature));
+      const m = new T.LineSegments(geo, mat(g.feature, g.feature === TRAVEL ? '' : markOf(g.object)));
       m.frustumCulled = false; m.userData.g = g; m.renderOrder = g.feature === TRAVEL ? 2 : 1;
       world.add(m); meshes.push(m);
     }
-    for (const o of R.objects) objC.set(o.id, [(o.box[0] + o.box[2]) / 2, (o.box[1] + o.box[3]) / 2]);
+    for (const o of R.objects) { objC.set(o.id, [(o.box[0] + o.box[2]) / 2, (o.box[1] + o.box[3]) / 2]); objLabel.set(o.id, o.label); }
     if (P && (left.length || own)) addPlacement(plate, left);
     if (P) node.dataset.shift = canvas.dataset.shift = off.join(',');
 
@@ -334,6 +362,12 @@ export function gcodePreview() {
     explode.disabled = R.objects.length < 2;
     if (solidData) addModel();
     controls();
+    let down = null;
+    canvas.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY, e.button, e.shiftKey]; });
+    canvas.addEventListener('pointerup', (e) => {
+      if (down && S.pick && !down[2] && !down[3] && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) pickAt(e);
+      down = null;
+    });
     canvas.addEventListener('pointermove', hover); canvas.addEventListener('pointerleave', () => { tip.hidden = true; });
     ro = new ResizeObserver(() => { if (!node.isConnected) dispose(); else resize(); });
     ro.observe(viewport);
@@ -357,6 +391,24 @@ export function gcodePreview() {
     } catch (e) { label.textContent = 'The 3D preview failed: ' + e.message; }
   };
   node.setModel = (list) => { solidData = list; if (R && !solids.length && renderer) { addModel(); sync(); } };
+  // Skipping on the printer: ids are the printer's object ids. setPicking turns click-to-mark on, setMarked pre-marks
+  // (it calls onPick too, so a list of marks follows), setSkipped greys objects the printer has dropped; they cannot be marked.
+  node.setPicking = (on) => { S.pick = !!on; canvas.style.cursor = on ? 'crosshair' : ''; };
+  node.setSkipped = (ids) => { S.skipped = new Set(ids); for (const i of S.skipped) S.marked.delete(i); sync(); };
+  node.setMarked = (ids) => { S.marked = new Set(ids.filter((i) => !S.skipped.has(i))); sync(); node.onPick?.([...S.marked]); };
+  node.marked = () => [...S.marked].sort((p, q) => p - q);
+  node.labels = () => (R ? R.objects.map((o) => o.label).filter((l) => l != null) : []);
+  // For the camera check: each object's place on the plate (bed mm, shifted like the print) and the plate outline.
+  node.objectBoxes = () => (R ? R.objects.filter((o) => o.label != null)
+    .map((o) => ({ id: o.label, box: [o.box[0] + off[0], o.box[1] + off[1], o.box[2] + off[0], o.box[3] + off[1]], z: o.box[4] })) : []);
+  node.bed = () => (P?.bed?.length >= 3 ? P.bed : R?.plate || null);
+  node.screenOf = (label) => {  // where the object's centre is on the screen, for tests
+    const o = R?.objects.find((x) => x.label === label);
+    if (!o) return null;
+    const c = objC.get(o.id), k = scale(), v = new T.Vector3(c[0] + off[0] + (c[0] - plateC[0]) * k, o.box[4] / 2, -(c[1] + off[1] + (c[1] - plateC[1]) * k)).project(camera);
+    const b = canvas.getBoundingClientRect();
+    return { x: b.left + ((v.x + 1) / 2) * b.width, y: b.top + ((1 - v.y) / 2) * b.height };
+  };
   node.fail = (msg) => { label.textContent = msg; };
   node.dispose = dispose;
   return node;

@@ -867,6 +867,63 @@ def check_print_controls(page, base, ident):
     print("print controls: pause and resume work, the row keeps its place")
 
 
+SKIP_SHOT = os.environ.get("SKIP_SHOT")
+
+
+def check_skip_objects(page, base, ident, shot):
+    """An admin picks two objects in the 3D view of the running print and skips them; the card keeps its size while the
+    mode toggles and the selection changes. The printer's skipped objects are grey and cannot be picked; a user has no toggle."""
+    page.goto(f"{base}/?as={ident}#/printers/{H2S}")
+    page.wait_for_selector("h2:text('Current job')")
+    if ident != "admin":
+        page.wait_for_timeout(1500)
+        assert page.locator("[data-act=skip-mode]").count() == 0, "a user has no skip toggle"
+        return
+    page.evaluate("fetch('api/_mock/skipped?reset=1')")
+    fresh(page, f"{base}/?as={ident}#/printers/{H2S}")
+    page.wait_for_selector('.preview3d[data-ready="1"][data-task="9"]', timeout=20000)
+    card = page.locator("section.card", has=page.locator(".preview3d"))
+    parts = ("[data-act=skip-mode]", "[data-act=skip-go]", "[data-skip-line]", "[data-skip-hint]")
+    sizes = lambda: [(b['width'], b['height']) for b in [card.bounding_box()] + [page.locator(x).bounding_box() for x in parts]]  # the page may scroll, the sizes may not change
+    before = sizes()
+    page.click("[data-act=skip-mode]")
+    assert page.locator("[data-act=skip-mode]").get_attribute("aria-pressed") == "true"
+    assert sizes() == before, "the card changed size when the mode turned on: %s -> %s" % (before, sizes())
+
+    def pick(label):
+        page.locator(".preview3d canvas").scroll_into_view_if_needed()
+        at = page.evaluate("l => document.querySelector('.preview3d').screenOf(l)", label)
+        page.mouse.click(at["x"], at["y"])
+    marked = lambda: page.locator(".preview3d").get_attribute("data-marked")
+    page.wait_for_selector("[data-skip-hint]:has-text('The camera check suggests bin_right')", timeout=8000)
+    assert marked() == "2", "the camera check pre-marks its suspects: %r" % marked()
+    pick(1)
+    assert marked() == "1,2", marked()
+    pick(2)
+    assert marked() == "1", "a second click deselects: %r" % marked()
+    pick(2)
+    assert marked() == "1,2", marked()
+    assert "bin_left, bin_right" in page.locator("[data-skip-line]").inner_text()
+    assert sizes() == before, "the card changed size when the selection changed"
+    page.locator("[data-act=skip-go]").wait_for(state="visible")
+    assert page.locator("[data-act=skip-go]").inner_text() == "Skip 2 objects"
+    # A full-page shot drops the phone emulation for a moment, which changes the sizes the check compares.
+    page.locator("section.card", has=page.locator(".preview3d")).screenshot(path=SKIP_SHOT) if SKIP_SHOT else None
+    page.click("[data-act=skip-go]")
+    page.wait_for_selector("dialog.modal :text('The printer stops printing these objects. This cannot be undone.')")
+    page.click("[data-act=skip-confirm]")
+    page.wait_for_selector(".toast.ok:text('Skip sent')", timeout=5000)
+    assert page.evaluate("fetch('api/_mock/skipped').then(r => r.json())") == [[1, 2]]
+    assert page.locator("[data-act=skip-mode]").get_attribute("aria-pressed") == "false", "the mode ends after the skip"
+    assert sizes() == before, "the card changed size after the skip: %s -> %s" % (before, sizes())
+    assert "Skipped: bin_left, bin_right" in page.locator("[data-skip-line]").inner_text()
+    page.click("[data-act=skip-mode]")
+    pick(1)
+    assert marked() == "", "a skipped object cannot be picked: %r" % marked()
+    page.evaluate("fetch('api/_mock/skipped?reset=1')")
+    print("skip objects: two objects picked in the 3D view and skipped, the card keeps its size, skipped objects stay unpickable")
+
+
 def check_light_instant(page, base, ident):
     """The chamber light switch flips on click, while the command takes 3 s and the printer reports the state 6 s later;
     it does not flip back in between. Both switches of the printer page show the same state."""
@@ -1575,6 +1632,9 @@ def walk(page, ident, base, shot, inject):
     if ONLY == "printerhistory":
         check_printer_history(page, base, ident)
         return
+    if ONLY == "skip":
+        check_skip_objects(page, base, ident, shot)
+        return
     if ONLY == "controls":
         check_print_controls(page, base, ident)
         return
@@ -1705,7 +1765,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shots")
     ap.add_argument("--scale", type=float, default=1, help="deviceScaleFactor of the screenshots")
-    ap.add_argument("--only", choices=["controls", "cache", "reslice", "panel", "download", "preview", "printerhistory", "offline", "light", "plates", *P9], help="run one check only")
+    ap.add_argument("--only", choices=["skip", "controls", "cache", "reslice", "panel", "download", "preview", "printerhistory", "offline", "light", "plates", *P9], help="run one check only")
     ap.add_argument("--port", type=int, default=18099, help="port of the mock server")
     ap.add_argument("--inject-absolute", action="store_true")
     ap.add_argument("--base-url")
