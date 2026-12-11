@@ -388,9 +388,9 @@ function jobCard(ctx, p, refresh) {
       h('div', { class: 'meta' },
         h('div', { class: 't' }, p.task_name || 'Print'),
         h('div', { class: 'big' }, timeLeft(p)),
-        h('small', null, p.end_time ? 'Finishes at ' + clock(p.end_time) : ''),
+        h('small', null, p.end_time ? 'Finishes at ' + clock(p.end_time) : '\u00a0'),  // an empty line keeps its height
         j && h('small', null, `Started by ${j.owner_name}`),
-        h('small', null, p.stage && p.stage !== 'printing' ? p.stage : ''))),
+        h('small', null, p.stage && p.stage !== 'printing' ? p.stage : '\u00a0'))),
     printControls(ctx, p, refresh));
 }
 
