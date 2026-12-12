@@ -22,7 +22,7 @@ export function hmsBanners(list, act) {
       h('span', null, m.text),
       m.url && h('a', { href: m.url, target: '_blank', rel: 'noopener noreferrer' }, 'What does this mean?'),
       act && m.actions?.length > 0 && h('div', { class: 'row hms-actions' },
-        m.actions.map((a) => btn(HMS_ACTIONS[a] || a, (e) => act(m, a, e.currentTarget), a === 'stop' ? 'danger' : '', { 'data-act': a }))))));
+        m.actions.map((a) => btn(HMS_ACTIONS[a] || a, (e) => act(m, a, e.currentTarget), a === 'stop' ? 'danger' : '', { 'data-hms': a }))))));
 }
 
 export function trayView(t, active) {

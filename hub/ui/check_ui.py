@@ -855,6 +855,7 @@ def check_print_controls(page, base, ident):
     if page.locator("[data-act=resume]").count():  # an earlier walk left the mock printer paused
         page.click("[data-act=resume]")
         page.wait_for_selector("[data-act=pause]", timeout=8000)
+    assert page.locator(".hms [data-hms=stop]").count() == 1, "the HMS error has its own Stop button"
     place = """() => { const b = document.querySelector('[data-act=stop]'), c = b.closest('section.card');
         const r = b.getBoundingClientRect(), k = c.getBoundingClientRect(); return [r.x - k.x, r.y - k.y, r.width, r.height]; }"""
     before = page.evaluate(place)
