@@ -449,6 +449,15 @@ function printControls(ctx, p, refresh) {
   return h('div', { class: 'row', style: 'gap:8px;margin-top:12px' }, toggle, stop);
 }
 
+async function hmsAct(p, m, action, el, refresh) {
+  if (action === 'stop' && !await modal('Stop this print?', (close) => h('div', { class: 'body' },
+    h('p', { style: 'margin:0' }, `${p.task_name || 'The print'} stops on the printer. A stopped print cannot be resumed.`),
+    h('div', { class: 'row', style: 'gap:8px' }, btn('Stop print', () => close(true), 'danger'), btn('Keep printing', () => close(false)))))) return;
+  el.disabled = true;
+  if (await attempt(() => api.hmsAction(p.serial, m.code, action), { resume: 'Resume sent', ignore: 'Ignore sent', dismiss: 'Dismissed', stop: 'Print stopped' }[action])) refresh();
+  else el.disabled = false;
+}
+
 function jobCard(ctx, p, refresh) {
   const j = p.current_job;
   if (p.start) return h('section', { class: 'card' }, h('h2', null, 'Starting the print'), stepsView(p.start));
@@ -583,7 +592,7 @@ function draw(ctx, body, { camHost, model, recent }, p, mine, refresh, printers,
       : h('p', { class: 'muted' }, 'Nothing waiting.'));
   clear(body,
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, p.name), h('div', { class: 'sub' }, `${p.model} · ${p.serial.slice(0, 4)}…${p.serial.slice(-3)}`)), statusPill(p)),
-    h('div', { class: 'stack', style: 'margin-bottom:16px' }, hmsBanners(p.hms)),
+    h('div', { class: 'stack', style: 'margin-bottom:16px' }, hmsBanners(p.hms, ctx.canManage(p.serial) && p.online ? (m, a, el) => hmsAct(p, m, a, el, refresh) : null)),
     h('div', { class: 'cols' },
       h('div', { class: 'stack' }, camHost, jobCard(ctx, p, refresh), model, ctx.canManage(p.serial) && startNext(ctx, p, mine, refresh, printers)),
       h('div', { class: 'stack' },

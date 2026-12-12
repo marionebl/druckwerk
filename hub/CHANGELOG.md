@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.64.0 (unreleased)
+
+- HMS errors on the printer page get action buttons that fit the print state: Resume, Ignore and continue, Stop print while paused; Dismiss and Stop print while printing; Dismiss otherwise. An admin of the printer picks the action.
+- New route `POST /api/printers/{serial}/hms`, bridge route `POST /api/hms/<serial>`; each `hms` entry has `err` and `actions`.
+
 ## 3.63.0 (unreleased)
 
 - Skip objects of the running print: an admin of the printer turns on "Skip objects" in the "Current print in 3D" card, clicks objects in the 3D view to select or deselect them, and confirms. The printer stops printing those objects; the rest goes on. Skipped objects show grey and their names stay listed.

@@ -15,7 +15,8 @@ def test_printer_view_from_the_bridge_status(hub):
     assert (p["nozzle_temp"], p["nozzle_target"], p["bed_temp"], p["bed_target"], p["chamber_temp"]) == (220, 220, 60, 60, 30)
     assert p["task_name"] == "cube" and p["end_time"] == "1970-01-01T01:29:00+00:00"  # the fake clock stands at 1000 s
     assert p["active_tray"] == {"unit": 0, "slot": 1}
-    assert p["hms"] == [{"code": "HMS_0300_0100_0002_0007", "severity": "serious", "text": "", "url": "https://wiki.bambulab.com/en/hms/home"}]
+    assert p["hms"] == [{"code": "HMS_0300_0100_0002_0007", "severity": "serious", "text": "", "url": "https://wiki.bambulab.com/en/hms/home",
+                          "err": 0x03000100_00020007, "actions": ["dismiss", "stop"]}]
     assert p["camera_url"] == "api/printers/%s/camera" % SERIAL and p["cover_url"] == "api/printers/%s/cover" % SERIAL
     assert p["ams"] == [{"unit": 0, "humidity_index": 4, "temp": 28.5, "trays": [
         {"slot": 0, "type": "PETG", "colour": "ADB1B2", "name": "PETG HF", "remain_pct": 80, "spool_id": None},

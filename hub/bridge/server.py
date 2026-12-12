@@ -1250,6 +1250,25 @@ def post_resume(h, m, body):
     send_command(h, acc, serial, [{"print": payload}])
 
 
+HMS_COMMANDS = {"ignore": ("ignore", {"param": "reserve"}), "stop": ("stop", {"param": "reserve"}), "dismiss": ("idle_ignore", {"type": 0})}
+
+
+def post_hms(h, m, body):
+    serial, acc = m.group(1), owner(m.group(1))
+    if not acc:
+        return h.send(404, {"error": "unknown printer"})
+    b = body if isinstance(body, dict) else {}
+    err, job_id = b.get("err"), b.get("job_id", "")
+    if b.get("action") not in HMS_COMMANDS or isinstance(err, bool) or not isinstance(err, int) or err <= 0 or not isinstance(job_id, str):
+        return h.send(400, {"error": "Body must be {\"action\": \"%s\", \"err\": <hms error>, \"job_id\": \"...\"}." % "|".join(HMS_COMMANDS)})
+    # The vendor slicer's command_hms_ignore, command_hms_stop and command_hms_idle_ignore (err in decimal).
+    command, extra = HMS_COMMANDS[b["action"]]
+    payload = {"command": command, "sequence_id": "0", "err": str(err), **extra}
+    if "param" in extra:
+        payload["job_id"] = job_id
+    send_command(h, acc, serial, [{"print": payload}])
+
+
 def post_skip(h, m, body):
     serial, acc = m.group(1), owner(m.group(1))
     if not acc:
@@ -1486,6 +1505,7 @@ ROUTES = [
     ("POST", r"/api/pause/" + SER, post_pause, MAX_SMALL_BODY),
     ("POST", r"/api/stop/" + SER, post_stop, MAX_SMALL_BODY),
     ("POST", r"/api/resume/" + SER, post_resume, MAX_SMALL_BODY),
+    ("POST", r"/api/hms/" + SER, post_hms, MAX_SMALL_BODY),
     ("POST", r"/api/skip/" + SER, post_skip, MAX_SMALL_BODY),
     ("POST", r"/api/speed/" + SER, post_speed, MAX_SMALL_BODY),
     ("POST", r"/api/ams/" + SER + r"/drying", post_drying, MAX_SMALL_BODY),

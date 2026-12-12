@@ -155,6 +155,8 @@ export const api = {
   setLight: (serial, on) => post(`api/printers/${q(serial)}/light`, { on }),
   // act: pause | resume | stop. Resume after an error also clears the error on the printer.
   printControl: (serial, act) => post(`api/printers/${q(serial)}/${act}`, {}),
+  // action: resume | ignore | dismiss | stop, on one HMS error (hms[].code); the fitting ones are in hms[].actions.
+  hmsAction: (serial, code, action) => post(`api/printers/${q(serial)}/hms`, { code, action }),
   // The printer's own ids of the objects to stop printing (the identify_id of the 3MF's objects).
   skipObjects: (serial, objects) => post(`api/printers/${q(serial)}/skip`, { objects }),
   historyObjects: (id) => get(`api/history/${q(id)}/objects`),

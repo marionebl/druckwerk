@@ -206,6 +206,7 @@ dialog.modal > .body { padding: 8px 20px 20px; display: grid; gap: 14px; }
 .hms.warn { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 40%, transparent); color: var(--warn); }
 .hms .txt { color: var(--fg); display: grid; gap: 2px; min-width: 0; }
 .hms code { font-weight: 700; color: inherit; }
+.hms .hms-actions { gap: 8px; margin-top: 6px; flex-wrap: wrap; }
 
 /* Queue */
 .group { display: grid; gap: 8px; }

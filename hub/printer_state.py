@@ -165,8 +165,16 @@ def hms(p):
             continue
         text = "%04X_%04X_%04X_%04X" % (attr >> 16, attr & 0xFFFF, code >> 16, code & 0xFFFF)
         if text not in HMS_NOT_AN_ERROR:
-            out.append({"code": "HMS_" + text, "severity": SEVERITY.get(code >> 16, "info"), "text": "", "url": HMS_WIKI})
+            out.append({"code": "HMS_" + text, "severity": SEVERITY.get(code >> 16, "info"), "text": "", "url": HMS_WIKI,
+                        "err": attr << 32 | code})  # the number the printer takes for an action on this error
     return out
+
+
+def hms_actions(status):
+    """What a person can do about an HMS error in this printer state."""
+    if status == "pause":
+        return ["resume", "ignore", "stop"]
+    return ["dismiss", "stop"] if status in ("running", "prepare") else ["dismiss"]
 
 
 def stage(p):
