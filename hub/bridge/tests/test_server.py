@@ -283,6 +283,22 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(self.s.json("POST", "/api/resume/NOPE", {})[0], 404)
         self.assertEqual(len(self.s.daemon(self.s.base, "/commands")), before + 2)
 
+    def test_05d_hms_commands(self):
+        before = len(self.s.daemon(self.s.base, "/commands"))
+        for action in ("ignore", "stop", "dismiss"):
+            self.assertEqual(self.s.json("POST", "/api/hms/SERIAL001", {"action": action, "err": 123, "job_id": "9"})[0], 200)
+        cmds = self.s.daemon(self.s.base, "/commands")
+        # The payloads of the vendor slicer's command_hms_ignore, command_hms_stop and command_hms_idle_ignore.
+        self.assertEqual(cmds[before:], [
+            {"print": {"command": "ignore", "sequence_id": "0", "err": "123", "param": "reserve", "job_id": "9"}},
+            {"print": {"command": "stop", "sequence_id": "0", "err": "123", "param": "reserve", "job_id": "9"}},
+            {"print": {"command": "idle_ignore", "sequence_id": "0", "err": "123", "type": 0}}])
+        for bad in ({}, {"action": "ignore"}, {"action": "format", "err": 1}, {"action": "ignore", "err": 0},
+                    {"action": "ignore", "err": "1"}, {"action": "ignore", "err": True}, {"action": "ignore", "err": 1, "job_id": 5}):
+            self.assertEqual(self.s.json("POST", "/api/hms/SERIAL001", bad)[0], 400, bad)
+        self.assertEqual(self.s.json("POST", "/api/hms/NOPE", {"action": "ignore", "err": 1})[0], 404)
+        self.assertEqual(len(self.s.daemon(self.s.base, "/commands")), before + 3)
+
     def test_05d_skip_command(self):
         before = len(self.s.daemon(self.s.base, "/commands"))
         self.assertEqual(self.s.json("POST", "/api/skip/SERIAL001", {"objects": [101, 103]})[0], 200)

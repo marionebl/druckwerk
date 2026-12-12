@@ -619,7 +619,8 @@ class App:
             "light": self.integration.light(v),
             "active_tray": {"unit": tray["unit"], "slot": tray["slot"]} if tray else None,
             "drying": self.drying(serial) or [],
-            "ams": self.ams(serial, status=v), "external": b.get("external"), "hms": b.get("hms", []),
+            "ams": self.ams(serial, status=v), "external": b.get("external"),
+            "hms": [dict(e, actions=printer_state.hms_actions(b.get("status"))) for e in b.get("hms", [])],
             "current_job": dict(job) if job else None, "skipped_objects": b.get("skipped_objects", []),
             "start": start, "start_job": start_job,
             "nozzle": now, "nozzles": nozzles.library(p, now), "plate": p["plate_type"] or None,
@@ -1619,6 +1620,28 @@ class App:
         self.bridge_ok("POST", "/api/resume/" + m.group(1), body, timeout=60)
         return {"sent": "resume"}
 
+    def post_printer_hms(self, h, m, q, c):
+        """An action on one HMS error the printer reports: resume, ignore, dismiss or stop."""
+        serial, b = m.group(1), h.json()
+        action = b.get("action")
+        if action not in ("resume", "ignore", "dismiss", "stop"):
+            raise HttpError(400, "action must be resume, ignore, dismiss or stop")
+        self.printer_access(c, serial)
+        if self.access.role(c, serial) != "admin":
+            raise Forbidden("rule: only an admin of the printer can act on its errors")
+        v = self.printer_status(serial, max_age=60)
+        e = next((e for e in (v or {}).get("hms") or [] if e["code"] == b.get("code")), None)
+        if not e:
+            raise HttpError(409, "the printer does not report %s" % b.get("code"))
+        if action not in printer_state.hms_actions(v["status"]):
+            raise HttpError(409, "the printer is %s; nothing to %s" % (v["status"], action))
+        job_id = v["job_id"] or ""
+        if action == "resume":
+            self.bridge_ok("POST", "/api/resume/" + serial, {"err": e["err"], "job_id": job_id}, timeout=60)
+        else:
+            self.bridge_ok("POST", "/api/hms/" + serial, {"action": action, "err": e["err"], "job_id": job_id}, timeout=60)
+        return {"sent": action}
+
     def post_printer_stop(self, h, m, q, c):
         self.print_control(c, m.group(1), "stop", ("running", "pause", "prepare"))
         self.stop_print(m.group(1))
@@ -2245,6 +2268,7 @@ class App:
             ("POST", r"/api/printers/([^/]+)/pause", w(self.post_printer_pause)),
             ("POST", r"/api/printers/([^/]+)/resume", w(self.post_printer_resume)),
             ("POST", r"/api/printers/([^/]+)/stop", w(self.post_printer_stop)),
+            ("POST", r"/api/printers/([^/]+)/hms", w(self.post_printer_hms)),
             ("POST", r"/api/printers/([^/]+)/skip", w(self.post_printer_skip)),
             ("POST", r"/api/printers/([^/]+)/skip/suggest", w(self.post_printer_skip_suggest)),
             ("POST", r"/api/printers/([^/]+)/plate", w(self.post_printer_plate)),

@@ -1,5 +1,5 @@
 // Pieces shared by several screens.
-import { h, icon, pill, swatch, pct, temp, clock, dur, hex } from '../util.js';
+import { h, icon, pill, swatch, pct, temp, clock, dur, hex, btn } from '../util.js';
 
 const STATUS = {
   running: ['Printing', 'ok'], pause: ['Paused', 'warn'], idle: ['Idle', ''], finish: ['Finished', 'ok'],
@@ -11,13 +11,18 @@ export function statusPill(p) {
 }
 export const isPrinting = (p) => p.online === true && (p.status === 'running' || p.status === 'pause');
 
-export function hmsBanners(list) {
+const HMS_ACTIONS = { resume: 'Resume', ignore: 'Ignore and continue', dismiss: 'Dismiss', stop: 'Stop print' };
+
+// `act(m, action)` puts a button per fitting action under the error; without it the banner only shows.
+export function hmsBanners(list, act) {
   return (list || []).map((m) => h('div', { class: 'hms' + (m.severity === 'fatal' || m.severity === 'serious' ? '' : ' warn'), role: 'alert' },
     icon('alert', 22),
     h('div', { class: 'txt' },
       h('span', null, h('code', null, m.code), ' · ', m.severity),
       h('span', null, m.text),
-      m.url && h('a', { href: m.url, target: '_blank', rel: 'noopener noreferrer' }, 'What does this mean?'))));
+      m.url && h('a', { href: m.url, target: '_blank', rel: 'noopener noreferrer' }, 'What does this mean?'),
+      act && m.actions?.length > 0 && h('div', { class: 'row hms-actions' },
+        m.actions.map((a) => btn(HMS_ACTIONS[a] || a, (e) => act(m, a, e.currentTarget), a === 'stop' ? 'danger' : '', { 'data-act': a }))))));
 }
 
 export function trayView(t, active) {

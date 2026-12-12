@@ -96,7 +96,8 @@ def test_hms_shows_the_code_the_severity_and_the_wiki_link(bare):
     bare.req("GET", "/api/setup", user=ADMIN)
     bare.set_print(hms=[{"attr": 0x07008000, "code": 0x00010003}, {"attr": 0x0C000300, "code": 0x0003000B}, {"attr": 0, "code": 0}])
     (e,) = printers(bare)[SERIAL]["hms"]  # the "inspecting the first layer" notice and the empty entry are no errors
-    assert e == {"code": "HMS_0700_8000_0001_0003", "severity": "fatal", "text": "", "url": "https://wiki.bambulab.com/en/hms/home"}
+    assert e == {"code": "HMS_0700_8000_0001_0003", "severity": "fatal", "text": "", "url": "https://wiki.bambulab.com/en/hms/home",
+                 "err": 0x07008000_00010003, "actions": ["dismiss"]}
 
 
 def test_a_running_print_gives_end_time_and_the_active_tray(bare):

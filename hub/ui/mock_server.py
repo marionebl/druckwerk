@@ -56,7 +56,9 @@ PRINTERS = {
               tray(0, "PLA", "F2F2F2", "Acme PLA White", 88, "5000"), tray(1, "PETG", "1F6FEB", "Prusament PETG Blue", 61, "5001"),
               tray(2, "PLA", "E4572E", "Sunlu PLA Red", 14, "5002"), tray(3, "", "", "", -1)]},
               {"unit": 1, "humidity_index": 2, "temp": 31, "trays": [tray(0, "TPU", "222222", "TPU 95A Black", 73, "5003")]}],
-          "external": None, "hms": [], "nozzle": {"diameter": "0.4", "type": "hardened_steel"}, "skipped_objects": [],
+          "external": None, "hms": [{"code": "HMS_0C00_0300_0003_0008", "severity": "common", "text": "", "url": "https://example.com/hms",
+                                     "err": 1, "actions": ["dismiss", "stop"]}],
+          "nozzle": {"diameter": "0.4", "type": "hardened_steel"}, "skipped_objects": [],
           "nozzles": [{"diameter": "0.4", "type": "hardened_steel"}, {"diameter": "0.6", "type": "hardened_steel"}],
           "plate": "High Temp Plate"},
     P1S: {"serial": P1S, "name": "Office P1S", "model": "P1S", "online": True, "status": "idle", "stage": "idle",
@@ -777,6 +779,21 @@ class H(BaseHTTPRequestHandler):
             else:
                 PRINTERS[r.group(1)]["light"] = b["on"]
             return ok({"on": b["on"]})
+        r = re.fullmatch(r"api/printers/([^/]+)/hms", path)
+        if r and m == "POST":
+            if r.group(1) not in visible(ident):
+                raise Err(404, "no such printer")
+            if not admin:
+                raise Err(403, "rule: only an admin of the printer can act on its errors")
+            pr = PRINTERS[r.group(1)]
+            e = next((e for e in pr["hms"] if e["code"] == b.get("code")), None)
+            if not e or b.get("action") not in e["actions"]:
+                raise Err(409, "no such action")
+            if b["action"] == "stop":
+                pr["status"] = "idle"
+            if b["action"] != "dismiss":
+                pr["hms"] = []
+            return ok({"sent": b["action"]})
         r = re.fullmatch(r"api/printers/([^/]+)/(pause|resume|stop)", path)
         if r and m == "POST":
             if r.group(1) not in visible(ident):
@@ -788,6 +805,8 @@ class H(BaseHTTPRequestHandler):
             if pr["status"] not in want:
                 raise Err(409, "the printer is %s; nothing to %s" % (pr["status"], r.group(2)))
             pr["status"] = {"pause": "pause", "resume": "running", "stop": "idle"}[r.group(2)]
+            for e in pr["hms"]:
+                e["actions"] = ["resume", "ignore", "stop"] if pr["status"] == "pause" else ["dismiss", "stop"]
             return ok({"sent": r.group(2)})
         if re.fullmatch(r"api/printers/[^/]+/skip/suggest", path) and m == "POST":
             if not admin:
