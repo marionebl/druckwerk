@@ -283,6 +283,18 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(self.s.json("POST", "/api/resume/NOPE", {})[0], 404)
         self.assertEqual(len(self.s.daemon(self.s.base, "/commands")), before + 2)
 
+    def test_05d_skip_command(self):
+        before = len(self.s.daemon(self.s.base, "/commands"))
+        self.assertEqual(self.s.json("POST", "/api/skip/SERIAL001", {"objects": [101, 103]})[0], 200)
+        cmds = self.s.daemon(self.s.base, "/commands")
+        self.assertEqual(cmds[before:], [{"print": {"command": "skip_objects", "sequence_id": "0", "obj_list": [101, 103]}}])
+        for bad in ({}, {"objects": []}, {"objects": "101"}, {"objects": [0]}, {"objects": [-1]}, {"objects": ["1"]},
+                    {"objects": [True]}, {"objects": [1.5]}, {"objects": list(range(1, 66))}):
+            self.assertEqual(self.s.json("POST", "/api/skip/SERIAL001", bad)[0], 400, bad)
+        self.assertEqual(self.s.json("POST", "/api/skip/SERIAL001", {"objects": list(range(1, 65))})[0], 200)
+        self.assertEqual(self.s.json("POST", "/api/skip/NOPE", {"objects": [1]})[0], 404)
+        self.assertEqual(len(self.s.daemon(self.s.base, "/commands")), before + 2)
+
     def test_05d_stop_command(self):
         before = len(self.s.daemon(self.s.base, "/commands"))
         st, _ = self.s.json("POST", "/api/stop/SERIAL001", {})
@@ -1348,6 +1360,7 @@ class OpenPathsTest(unittest.TestCase):
         self.assertEqual(self.remote("POST", "/api/pause/SERIAL001", {"action": "pause"})[0], 403)
         self.assertEqual(self.remote("POST", "/api/stop/SERIAL001", {})[0], 403)
         self.assertEqual(self.remote("POST", "/api/resume/SERIAL001", {})[0], 403)
+        self.assertEqual(self.remote("POST", "/api/skip/SERIAL001", {"objects": [1]})[0], 403)
         self.assertEqual(self.remote("DELETE", "/api/accounts/a_example_com")[0], 403)
         self.assertEqual(self.remote("GET", "/api/printers")[0], 403)
         self.assertEqual(self.s.json("GET", "/api/printers")[0], 200)  # loopback is unchanged

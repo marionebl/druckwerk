@@ -56,7 +56,7 @@ PRINTERS = {
               tray(0, "PLA", "F2F2F2", "Acme PLA White", 88, "5000"), tray(1, "PETG", "1F6FEB", "Prusament PETG Blue", 61, "5001"),
               tray(2, "PLA", "E4572E", "Sunlu PLA Red", 14, "5002"), tray(3, "", "", "", -1)]},
               {"unit": 1, "humidity_index": 2, "temp": 31, "trays": [tray(0, "TPU", "222222", "TPU 95A Black", 73, "5003")]}],
-          "external": None, "hms": [], "nozzle": {"diameter": "0.4", "type": "hardened_steel"},
+          "external": None, "hms": [], "nozzle": {"diameter": "0.4", "type": "hardened_steel"}, "skipped_objects": [],
           "nozzles": [{"diameter": "0.4", "type": "hardened_steel"}, {"diameter": "0.6", "type": "hardened_steel"}],
           "plate": "High Temp Plate"},
     P1S: {"serial": P1S, "name": "Office P1S", "model": "P1S", "online": True, "status": "idle", "stage": "idle",
@@ -87,6 +87,8 @@ DRYING = {H2S: {0: {"name": "AMS 2 Pro", "lo": 45, "hi": 65, "until": None, "fil
 RESTART = {"until": 0.0}  # while NOW() is before this, every API call answers like Home Assistant that restarts
 START = {}  # serial -> {mode: sending|download|prepare, percent, stage}: a print start under way (test hook)
 MOCK_QUEUED = []  # what the UI sent to queue a slice, for the tests
+MOCK_SKIPPED = []  # the object id lists the UI sent to skip
+MOCK_OBJECTS = [{"id": 1, "name": "bin_left"}, {"id": 2, "name": "bin_right"}]  # the two labelled objects of gcode()
 
 
 def drying_out(s):
@@ -740,6 +742,11 @@ class H(BaseHTTPRequestHandler):
             return ok([printer_out(ident, PRINTERS[s]) for s in visible(ident)])
         if path == "api/_mock/queued":
             return ok(MOCK_QUEUED)
+        if path == "api/_mock/skipped":
+            if q.get("reset"):  # every size of a check starts with nothing skipped
+                MOCK_SKIPPED.clear()
+                PRINTERS[H2S]["skipped_objects"] = []
+            return ok(MOCK_SKIPPED)
         if path == "api/_mock/hook":  # ?set=camera_down|empty_ams|offline|connecting|stale&serial=..&on=1|0
             target = {"camera_down": CAMERA_DOWN, "empty_ams": EMPTY_AMS, "offline": OFFLINE, "connecting": CONNECTING, "stale": STALE}[q["set"][0]]
             (target.add if (q.get("on") or ["1"])[0] == "1" else target.discard)(q["serial"][0])
@@ -782,6 +789,24 @@ class H(BaseHTTPRequestHandler):
                 raise Err(409, "the printer is %s; nothing to %s" % (pr["status"], r.group(2)))
             pr["status"] = {"pause": "pause", "resume": "running", "stop": "idle"}[r.group(2)]
             return ok({"sent": r.group(2)})
+        if re.fullmatch(r"api/printers/[^/]+/skip/suggest", path) and m == "POST":
+            if not admin:
+                raise Err(403, "rule: only an admin of the printer can check the objects of a print")
+            return ok({"ids": [2], "reason": "strands of filament at the right bin", "image": None})
+        r = re.fullmatch(r"api/printers/([^/]+)/skip", path)
+        if r and m == "POST":
+            if r.group(1) not in visible(ident):
+                raise Err(404, "no such printer")
+            if not admin:
+                raise Err(403, "rule: only an admin of the printer can skip objects of a print")
+            pr, ids = PRINTERS[r.group(1)], J().get("objects")
+            if pr["status"] not in ("running", "pause"):
+                raise Err(409, "the printer is %s; nothing to skip objects of" % pr["status"])
+            if not isinstance(ids, list) or not 1 <= len(ids) <= 64 or any(isinstance(i, bool) or not isinstance(i, int) or i <= 0 for i in ids):
+                raise Err(400, 'Body must be {"objects": [<object id>, ...]}, 1 to 64 positive integers.')
+            MOCK_SKIPPED.append(ids)
+            pr["skipped_objects"] = sorted(set(pr["skipped_objects"]) | set(ids))
+            return ok({"sent": "skip"})
         r = re.fullmatch(r"api/printers/([^/]+)/(camera|cover)", path)
         if r:
             if r.group(1) not in visible(ident):
@@ -1147,6 +1172,8 @@ class H(BaseHTTPRequestHandler):
             return ok({"entity_id": "input_boolean." + re.sub(r"[^a-z0-9]+", "_", name.lower()), "name": name, "state": "off"})
         if path == "api/history":
             return ok(history_out(ident, q))
+        if re.fullmatch(r"api/history/9/objects", path):
+            return ok({"objects": MOCK_OBJECTS})
         r = re.fullmatch(r"api/history/([\w-]+)/(settings|queue|file|gcode)", path)
         if r:
             item = next((i for i in history_out(ident, {})["items"] if str(i["id"]) == r.group(1)), None)

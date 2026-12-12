@@ -155,6 +155,11 @@ export const api = {
   setLight: (serial, on) => post(`api/printers/${q(serial)}/light`, { on }),
   // act: pause | resume | stop. Resume after an error also clears the error on the printer.
   printControl: (serial, act) => post(`api/printers/${q(serial)}/${act}`, {}),
+  // The printer's own ids of the objects to stop printing (the identify_id of the 3MF's objects).
+  skipObjects: (serial, objects) => post(`api/printers/${q(serial)}/skip`, { objects }),
+  historyObjects: (id) => get(`api/history/${q(id)}/objects`),
+  // The objects a camera frame shows failing: {ids, reason}. Takes up to two minutes.
+  suggestSkip: (serial, objects, bed) => post(`api/printers/${q(serial)}/skip/suggest`, { objects, bed }),
   dryNow: (serial, body) => post(`api/printers/${q(serial)}/drying`, { ...body, confirmed: true }),
   stopDrying: (serial, ams_id) => post(`api/printers/${q(serial)}/drying/stop`, { ams_id }),
   queueDry: (body) => post('api/queue', { ...body, kind: 'dry' }),

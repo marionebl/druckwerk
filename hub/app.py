@@ -620,7 +620,7 @@ class App:
             "active_tray": {"unit": tray["unit"], "slot": tray["slot"]} if tray else None,
             "drying": self.drying(serial) or [],
             "ams": self.ams(serial, status=v), "external": b.get("external"), "hms": b.get("hms", []),
-            "current_job": dict(job) if job else None,
+            "current_job": dict(job) if job else None, "skipped_objects": b.get("skipped_objects", []),
             "start": start, "start_job": start_job,
             "nozzle": now, "nozzles": nozzles.library(p, now), "plate": p["plate_type"] or None,
             "plate_manual": p["plate_manual"],
@@ -1222,6 +1222,15 @@ class App:
         it = self.history_item(c, unquote(m.group(1)))
         self.send_gcode(h, (self.history_files(it).get("sliced") or ("",))[0])
 
+    def get_history_objects(self, h, m, q, c):
+        """The objects of the print's plate as [{id, name}]: the ids the printer takes to skip an object."""
+        it = self.history_item(c, unquote(m.group(1)))
+        path = (self.history_files(it).get("sliced") or ("",))[0]
+        try:
+            return {"objects": slice_settings.objects(path)}
+        except (OSError, zipfile.BadZipFile):
+            raise NotFound("no file for this print")
+
     def get_queue_gcode(self, h, m, q, c):
         """The G-code of a queue job's own file: jobs from the plates inbox or the share have no slicer job to read it from."""
         jid = m.group(1)
@@ -1614,6 +1623,33 @@ class App:
         self.print_control(c, m.group(1), "stop", ("running", "pause", "prepare"))
         self.stop_print(m.group(1))
         return {"sent": "stop"}
+
+    def post_printer_skip(self, h, m, q, c):
+        self.print_control(c, m.group(1), "skip objects of", ("running", "pause"))
+        ids = (h.json() or {}).get("objects")
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 64 or any(isinstance(i, bool) or not isinstance(i, int) or i <= 0 for i in ids):
+            raise ValueError('Body must be {"objects": [<object id>, ...]}, 1 to 64 positive integers.')
+        self.bridge_ok("POST", "/api/skip/" + m.group(1), {"objects": ids}, timeout=60)
+        return {"sent": "skip"}
+
+    def post_printer_skip_suggest(self, h, m, q, c):
+        """The objects a camera frame shows failing, for the skip choice; the person still decides. Takes up to two minutes."""
+        self.print_control(c, m.group(1), "check the objects of", ("running", "pause"))
+        b = h.json() or {}
+        objs, bed = b.get("objects"), b.get("bed")
+        num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+        ok = (isinstance(objs, list) and 1 <= len(objs) <= 64 and isinstance(bed, list) and len(bed) >= 3
+              and all(isinstance(p, list) and len(p) == 2 and all(map(num, p)) for p in bed)
+              and all(isinstance(o, dict) and isinstance(o.get("id"), int) and not isinstance(o["id"], bool) and o["id"] > 0
+                      and isinstance(o.get("box"), list) and len(o["box"]) == 4 and all(map(num, o["box"])) and num(o.get("z"))
+                      for o in objs))
+        if not ok:
+            raise ValueError('Body must be {"objects": [{"id", "name", "box": [x0, y0, x1, y1], "z"}, ...], "bed": [[x, y], ...]}.')
+        objs = [{"id": o["id"], "name": str(o.get("name") or "Object %d" % o["id"])[:80], "box": o["box"], "z": o["z"]} for o in objs]
+        try:
+            return self.autostart.failed_objects(m.group(1), objs, bed)
+        except Exception as e:  # noqa: BLE001 - the camera or the model failed; the person picks by hand
+            raise HttpError(502, "the camera check failed: %s" % (str(e) or e.__class__.__name__))
 
     def post_printer_light(self, h, m, q, c):
         serial = m.group(1)
@@ -2209,6 +2245,8 @@ class App:
             ("POST", r"/api/printers/([^/]+)/pause", w(self.post_printer_pause)),
             ("POST", r"/api/printers/([^/]+)/resume", w(self.post_printer_resume)),
             ("POST", r"/api/printers/([^/]+)/stop", w(self.post_printer_stop)),
+            ("POST", r"/api/printers/([^/]+)/skip", w(self.post_printer_skip)),
+            ("POST", r"/api/printers/([^/]+)/skip/suggest", w(self.post_printer_skip_suggest)),
             ("POST", r"/api/printers/([^/]+)/plate", w(self.post_printer_plate)),
             ("POST", r"/api/printers/([^/]+)/plate/detect", w(self.post_printer_plate_detect)),
             ("POST", r"/api/printers/([^/]+)/plate/clear", w(self.post_printer_plate_clear)),
@@ -2225,6 +2263,7 @@ class App:
             ("GET", r"/api/history/([A-Za-z0-9_-]{1,40})/settings", w(self.get_history_settings)),
             ("GET", r"/api/history/([A-Za-z0-9_-]{1,40})/file", w(self.get_history_file)),
             ("GET", r"/api/history/([A-Za-z0-9_-]{1,40})/gcode", w(self.get_history_gcode)),
+            ("GET", r"/api/history/([A-Za-z0-9_-]{1,40})/objects", w(self.get_history_objects)),
             ("GET", r"/api/history/([A-Za-z0-9_-]{1,40})/cover", w(self.get_history_cover)),
             ("GET", r"/api/history/([A-Za-z0-9_-]{1,40})/frame", w(self.get_history_frame)),
             ("POST", r"/api/history/([A-Za-z0-9_-]{1,40})/queue", w(self.post_history_queue)),
