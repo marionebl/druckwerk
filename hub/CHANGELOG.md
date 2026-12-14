@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.65.0 (unreleased)
+
+- Plate review: variants, comments, approve a variant or request changes. A job can carry up to 3 sliced variants (Good, Better, Best); it waits for approval, the person comments on a layer and a spot in the 3D view, then approves one variant (the other files are removed) or requests changes with a note.
+- Server: `review` on a queue job, `POST /api/queue` with `variants`, `default`, `review`; `GET /api/queue/{id}` (also for the history), `GET /api/queue/{id}/gcode?variant=`, `POST` and `DELETE` of comments, `variant` on approve, `note` on reject. The admins are notified with `<name> is ready for review`.
+- Agent tools: `druckwerk_add_to_queue` takes `variants`, `default`, `review`; `druckwerk_approve_job` takes `variant`; `druckwerk_reject_job` takes `note`; new `druckwerk_get_review`. The plates inbox turns `variants` in `job.json` into one review job.
+- UI: the review page with variants, comments on the 3D view and the decision.
+
 ## 3.64.0 (unreleased)
 
 - HMS errors on the printer page get action buttons that fit the print state: Resume, Ignore and continue, Stop print while paused; Dismiss and Stop print while printing; Dismiss otherwise. An admin of the printer picks the action.

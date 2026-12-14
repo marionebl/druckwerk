@@ -214,7 +214,7 @@ class App:
                            job_allowed=self.access.job_allowed, dry=Drying(self), send_print=self.send_print,
                            get_nozzle=self.installed_diameter, get_bed=self.job_bed, get_requests=self.job_requests,
                            get_start_state=lambda e: self.state(e, START_STATUS_AGE),
-                           on_drop=self.drop_job_files, has_file=lambda j: os.path.isfile(self.share_path(j)),
+                           on_drop=self.drop_job_files, on_drop_file=self.drop_share_file, on_adopt=self.adopt_file, has_file=lambda j: os.path.isfile(self.share_path(j)),
                            busy_until=self.busy_until, set_speed=self.set_speed, stop_print=self.stop_print, planner=self.plates,
                            detect_plate=self.detect_plate)
         self._beds = {}  # share file name -> (mtime, plate the file is sliced for)
@@ -1118,17 +1118,29 @@ class App:
     def share_path(self, job):
         return os.path.join(self.share, os.path.basename(job.get("file") or ""))
 
-    def drop_job_files(self, job):
-        """A cancelled, rejected or aged-out job: remove its share copy, plate picture and saved settings.
-        A printer's last sent file stays: the integration's picture reads it (hub/slicer/server.py post_print)."""
-        if job.get("kind") == "dry" or not job.get("file"):
-            return
-        share = self.share_path(job)
+    def drop_share_file(self, name):
+        """Remove a file of the share, except the printer's last sent file: the integration's picture reads it (hub/slicer/server.py post_print)."""
+        share = os.path.join(self.share, os.path.basename(name))
         last = {os.path.realpath(r["last_path"]) for r in list(self.sender.results.values()) if r.get("last_path")}
         if os.path.realpath(share) not in last:
             self.remove(share)
+
+    def drop_job_files(self, job):
+        """A cancelled, rejected or aged-out job: remove its share copy, plate picture and saved settings."""
+        if job.get("kind") == "dry" or not job.get("file"):
+            return
+        self.drop_share_file(job["file"])
         self.remove(os.path.join(self.data_dir, "plates", job["id"] + ".png"))
         self.remove(self.saved_settings_path(job["id"]))
+
+    def adopt_file(self, job):
+        """Read the slice facts of a job from its file again: a review job changes its file when a variant is chosen."""
+        path = self.share_path(job)
+        use = filament.slice_usage(path)
+        png = self.keep_plate(path, job["id"])
+        job.update(grams=use["grams"], filament_grams=[x["grams"] for x in use["filaments"]], print_seconds=use["seconds"],
+                   plate_png=png, nozzle=file_nozzle(path))
+        self.save_settings(job["id"], path)
 
     @staticmethod
     def remove(path):
@@ -1233,13 +1245,18 @@ class App:
             raise NotFound("no file for this print")
 
     def get_queue_gcode(self, h, m, q, c):
-        """The G-code of a queue job's own file: jobs from the plates inbox or the share have no slicer job to read it from."""
-        jid = m.group(1)
+        """The G-code of a queue job's own file (?variant=<id>: that variant of a review job): jobs from the plates inbox or the share have no slicer job to read it from."""
+        jid, variant = m.group(1), (q.get("variant") or [""])[0]
         snap = self.access.bind(self.queue, c).snapshot()
         job = next((j for j in snap["jobs"] + snap["history"] if j["id"] == jid), None)
         if not job or not job.get("file"):
             raise NotFound("no such job")
-        self.send_gcode(h, os.path.join(self.share, os.path.basename(job["file"])))
+        file = job["file"]
+        if variant:
+            file = next((v["file"] for v in (job.get("review") or {}).get("variants", []) if v["id"] == variant), None)
+            if not file:
+                raise NotFound("no such variant")
+        self.send_gcode(h, os.path.join(self.share, os.path.basename(file)))
 
     def send_gcode(self, h, path):
         try:
@@ -1508,6 +1525,8 @@ class App:
             raise ValueError("options must be an object")
         f = b.get("file")
         api = self.access.bind(self.queue, c)
+        if b.get("kind") != "dry" and (b.get("variants") is not None or b.get("review") is True):
+            return self.queue_review(api, b)
         if b.get("kind") == "dry" or not (isinstance(f, str) and f.startswith("/")):
             return self.queue_routes_add(api, b)
         return self.queue_sliced(api, self.resolve_media(f), b)
@@ -1537,6 +1556,52 @@ class App:
             with self.queue.lock:
                 added.update(grams=use["grams"], filament_grams=[x["grams"] for x in use["filaments"]],
                              print_seconds=use["seconds"], plate_png=png)
+                self.queue._save()
+        except BaseException:
+            self.drop_new_job(added, made)
+            raise
+        return added
+
+    def queue_review(self, api, b, trusted=False):
+        """A plate review: one job with the variants of a plate (a share name or a path under /media or /share each), waiting for approval.
+        trusted: the paths are files the caller already fetched and checked (the plates inbox)."""
+        specs = b.get("variants")
+        if specs is None:
+            specs = [{"id": "plate", "file": b.get("file")}]
+        if not (isinstance(specs, list) and all(isinstance(v, dict) for v in specs)):
+            raise ValueError("variants must be a list of {id, label, file}")
+        if self.remotes.find(b.get("target")):
+            raise ValueError("a plate review needs a printer of this install")
+        found = []
+        for v in specs:
+            f = v.get("file")
+            if isinstance(f, str) and f.startswith("/"):
+                real = self.check_sliced(f) if trusted else self.resolve_media(f)
+                name = os.path.basename(real)[:-len(".gcode.3mf")].replace("..", "_") + "_" + secrets.token_hex(3) + ".gcode.3mf"
+            else:
+                if not isinstance(f, str) or not f.endswith(".gcode.3mf") or "/" in f or ".." in f:
+                    raise ValueError("a variant file must be a .gcode.3mf name in the share")
+                real, name = os.path.join(self.share, f), f
+                if not os.path.isfile(real):
+                    raise ValueError("no such file in the share: " + f)
+                self.check_sliced(real)
+            use = filament.slice_usage(real)
+            found.append((dict(v, file=name, seconds=use["seconds"], grams=use["grams"], layer_height=slice_settings.layer_height(real)), real, name != f, use))
+        default = b.get("default") or found[0][0].get("id")
+        chosen = next((f for f in found if f[0].get("id") == default), found[0])
+        fils = b.get("filaments") or [{"type": x["type"], "colour": x["colour"]} for x in chosen[3]["filaments"]]
+        base = os.path.basename(chosen[1])[:-len(".gcode.3mf")]
+        added = api.add(chosen[0]["file"], os.path.basename(chosen[1]), b.get("target", "any"), b.get("model", ""), fils, b.get("options"),
+                        name=b.get("name") or base, review={"variants": [f[0] for f in found], "default": default})
+        made = [os.path.join(self.data_dir, "plates", added["id"] + ".png"), self.saved_settings_path(added["id"])]
+        try:
+            os.makedirs(self.share, exist_ok=True)
+            for spec, real, copy, _ in found:  # after the access check, so a refused request leaves nothing in the share
+                if copy:
+                    made.append(os.path.join(self.share, spec["file"]))
+                    shutil.copyfile(real, made[-1])
+            with self.queue.lock:
+                self.adopt_file(added)
                 self.queue._save()
         except BaseException:
             self.drop_new_job(added, made)

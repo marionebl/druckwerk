@@ -85,6 +85,15 @@ def make_routes(q, access=None, is_internal=lambda h: False, caller_of=None):
     def auto_start(h, m, api):
         return api.set_auto_start(m.group(1), h.json().get("on"))
 
+    def approve(h, m, api):
+        variant = h.json().get("variant")
+        if variant is not None and not isinstance(variant, str):
+            raise ValueError("variant must be the id of a variant")
+        return api.approve(m.group(1), variant)
+
+    def reject(h, m, api):
+        return api.reject(m.group(1), h.json().get("note"))
+
     def one(name):
         return lambda h, m, api: getattr(api, name)(m.group(1))
 
@@ -96,8 +105,11 @@ def make_routes(q, access=None, is_internal=lambda h: False, caller_of=None):
         ("POST", r"/api/queue/" + ID + r"/edit", guarded(edit)),
         ("POST", r"/api/queue/" + ID + r"/cancel", guarded(cancel)),
         ("POST", r"/api/queue/" + ID + r"/retry", guarded(one("retry"))),
-        ("POST", r"/api/queue/" + ID + r"/approve", guarded(one("approve"))),
-        ("POST", r"/api/queue/" + ID + r"/reject", guarded(one("reject"))),
+        ("GET", r"/api/queue/" + ID, guarded(one("get_job"))),
+        ("POST", r"/api/queue/" + ID + r"/approve", guarded(approve)),
+        ("POST", r"/api/queue/" + ID + r"/reject", guarded(reject)),
+        ("POST", r"/api/queue/" + ID + r"/comments", guarded(lambda h, m, api: api.add_comment(m.group(1), h.json()))),
+        ("DELETE", r"/api/queue/" + ID + r"/comments/([0-9a-f]{8})", guarded(lambda h, m, api: api.delete_comment(m.group(1), m.group(2)))),
         ("POST", r"/api/queue/" + ID + r"/skip", guarded(one("skip"))),
         ("POST", r"/api/queue/" + ID + r"/stop", guarded(one("stop_dry"))),
         ("POST", r"/api/queue/" + ID + r"/auto-start", guarded(auto_start)),

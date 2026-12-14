@@ -186,8 +186,8 @@ class Bound:
             pending = all(g.get("needs_approval") for g in grants)
         return dict(owner_user_id=self.c.user_id or None, owner_name=self.c.display, pending=pending)
 
-    def add(self, file, source="", target="any", model="", filaments=None, options=None, name=None):
-        return self.q.add(file, source, target, model, filaments, options, name=name, **self._add_rule(target, model))
+    def add(self, file, source="", target="any", model="", filaments=None, options=None, name=None, review=None):
+        return self.q.add(file, source, target, model, filaments, options, name=name, review=review, **self._add_rule(target, model))
 
     def add_dry(self, target, ams_id, temp, hours, filament="", name=None):
         if not self.a.registry.get(target):
@@ -235,17 +235,39 @@ class Bound:
         self._need_admin(self.a.serials_of(job), "only an admin of the job's printer can retry it")
         return self.q.retry(job_id)
 
-    def approve(self, job_id):
+    def approve(self, job_id, variant=None):
         job = self._job(job_id)
         serials = self.a.serials_of(job)
         # An any job runs only where its owner has a grant: its approver must administer such a printer.
         fits = [s for s in serials if self.a.job_allowed(job, s)] or serials
         self._need_admin(fits, "only an admin of a printer that the job fits can approve")
-        return self.q.approve(job_id)
+        return self.q.approve(job_id, variant, by=self.c.display)
 
-    def reject(self, job_id):
+    def reject(self, job_id, note=None):
         self._need_admin(self.a.serials_of(self._job(job_id)), "only an admin of the job's printer can reject")
-        return self.q.reject(job_id)
+        return self.q.reject(job_id, note, by=self.c.display)
+
+    def get_job(self, job_id):
+        """A job in the queue or in the history, for whoever sees its printer."""
+        job = self.q.find_any(job_id)
+        if not self.a.best(self.c, self.a.serials_of(job)):
+            raise Forbidden("rule: you have no access to this job's printer")
+        return job
+
+    def add_comment(self, job_id, fields):
+        job = self.q.find_any(job_id)
+        role = self.a.best(self.c, self.a.serials_of(job))
+        if role == "admin" or (role == "user" and job.get("owner_user_id") == self.c.user_id):
+            return self.q.add_comment(job_id, fields, self.c.display or self.c.name, self.c.user_id)
+        raise Forbidden("rule: only the job's owner or an admin can comment on a review")
+
+    def delete_comment(self, job_id, comment_id):
+        job = self.q.find_any(job_id)
+        role = self.a.best(self.c, self.a.serials_of(job))
+        hit = next((c for c in (job.get("review") or {}).get("comments", []) if c["id"] == comment_id), None)
+        if role == "admin" or (role and hit and hit["user_id"] and hit["user_id"] == self.c.user_id):
+            return self.q.delete_comment(job_id, comment_id)
+        raise Forbidden("rule: only the author of a comment or an admin can delete it")
 
     def skip(self, job_id):
         self._need_admin(self.a.serials_of(self._job(job_id)), "only an admin of the job's printer can skip a job")

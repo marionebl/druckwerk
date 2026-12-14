@@ -28,6 +28,8 @@ OPTIONS = {
     "bed_type": {"kind": "enum", "values": BED_TYPES},
 }
 TEXT, BOOL = {"text": {}}, {"boolean": {}}
+VARIANT_ITEM = {"type": "object", "required": ["id", "file"],
+                "properties": {k: {"type": "string"} for k in ("id", "label", "file")}, "additionalProperties": False}
 
 
 class ActionError(Exception):
@@ -158,8 +160,8 @@ ACTIONS = {
             "file": F(
                 "string", "File",
                 "Name of a sliced .gcode.3mf in the share, or an absolute path under /media or /share"
-                " to one.",
-                tool="Sliced .gcode.3mf name in the share",
+                " to one. Ignored when variants are given (then use the default variant's file).",
+                tool="Sliced .gcode.3mf name in the share; with variants use the default variant's file",
                 required=True, example="benchy_better_h2s.gcode.3mf", selector=TEXT),
             "target": F(
                 "string", "Target",
@@ -193,6 +195,23 @@ ACTIONS = {
                     "Name of the print, shown in the queue and the live activity (80 characters)"
                 ),
                 example="Benchy for Anna", selector=TEXT),
+            "variants": F(
+                "variants", "Variants",
+                "Plate review: up to 3 sliced variants of one plate, each {id, label, file}. The job waits "
+                "for approval and a person picks one in the app (comments, approve or request changes). "
+                "file is then ignored.",
+                tool="Plate review: up to 3 variants {id (a-z, 0-9, _, -), label, file}; the job waits for the person's choice",
+                example=[{"id": "good", "label": "Good", "file": "benchy_good.gcode.3mf"}], selector={"object": {}}),
+            "default": F(
+                "string", "Default variant",
+                "The id of the variant shown first. Left out: the first variant.",
+                tool="Id of the variant shown first",
+                example="better", selector=TEXT),
+            "review": F(
+                "bool", "Review",
+                "Plate review with the single file: the job waits for approval in the app, whatever the grants say.",
+                tool="True to have the person review the plate in the app before it is queued",
+                selector=BOOL),
         },
     },
     "cancel_job": {
@@ -304,7 +323,8 @@ ACTIONS = {
     "approve_job": {
         "title": "Approve job",
         "description": (
-            "Approves a job that waits for approval so it becomes queued. Printer admins only."
+            "Approves a job that waits for approval so it becomes queued. For a plate review it takes "
+            "the chosen variant; the other variants are removed. Printer admins only."
         ),
         "response": "optional",
         "serial_fields": [],
@@ -314,12 +334,18 @@ ACTIONS = {
                 "Queue job id (12 hex characters) from get_queue.",
                 tool="Queue job id from druckwerk_get_queue",
                 required=True, example="a1b2c3d4e5f6", selector=TEXT),
+            "variant": F(
+                "string", "Variant",
+                "Plate review: the id of the variant to print. Left out: the review's default variant.",
+                tool="Plate review: id of the variant to print",
+                example="better", selector=TEXT),
         },
     },
     "reject_job": {
         "title": "Reject job",
         "description": (
-            "Rejects a job that waits for approval; it is cancelled. Printer admins only."
+            "Rejects a job that waits for approval; it is cancelled. For a plate review this requests "
+            "changes: the note is kept with the decision. Printer admins only."
         ),
         "response": "optional",
         "serial_fields": [],
@@ -328,6 +354,29 @@ ACTIONS = {
                 "string", "Job",
                 "Queue job id (12 hex characters) from get_queue.",
                 tool="Queue job id from druckwerk_get_queue",
+                required=True, example="a1b2c3d4e5f6", selector=TEXT),
+            "note": F(
+                "string", "Note",
+                "What to change, up to 2000 characters. Kept with the decision of a plate review.",
+                tool="What to change (2000 characters)",
+                example="Walls too thin", selector=TEXT),
+        },
+    },
+    "get_review": {
+        "title": "Get review",
+        "description": (
+            "Returns a plate review: the job's state and name and its review: the variants (label, file, "
+            "print time, grams, layer height), the comments of the person (each with variant, layer, bed "
+            "position, object, feature and text) and the decision (approved with the chosen variant, or "
+            "changes requested with the note). Works for a job in the queue and in the history. Read-only."
+        ),
+        "response": "only",
+        "serial_fields": [],
+        "fields": {
+            "job_id": F(
+                "string", "Job",
+                "Queue job id (12 hex characters) from get_queue.",
+                tool="Queue job id of the review job",
                 required=True, example="a1b2c3d4e5f6", selector=TEXT),
         },
     },
@@ -468,15 +517,19 @@ TOOLS = {
         "The print queue: waiting jobs per printer serial and for any (with 0-based position), pending approvals, "
         "running jobs, optional history."), READ),
     "druckwerk_add_to_queue": ("add_to_queue", (
-        "Add a job to the queue from a sliced .gcode.3mf name in the share. Does not start a print."), WRITE),
+        "Add a job to the queue from a sliced .gcode.3mf name in the share. Does not start a print. With variants "
+        "(or review) the person reviews the plate in the app first."), WRITE),
+    "druckwerk_get_review": ("get_review", (
+        "Read a plate review: variants, the person's comments and the decision (approved variant or requested "
+        "changes with note), for a job in the queue or the history."), READ),
     "druckwerk_cancel_job": ("cancel_job", "Cancel a job; a started job's print is stopped on the printer. Users cancel their own, admins any.", CANCEL),
     "druckwerk_reorder_job": ("reorder_job", (
         "Move a waiting job to a 0-based position. Users reorder only within their own slots, admins any."), WRITE),
     "druckwerk_move_job": ("move_job", "Change a waiting job's target printer, or to any. Admins only.", WRITE),
     "druckwerk_skip_job": ("skip_job", "Send a waiting job to the end of the queue. Admins only.", WRITE),
     "druckwerk_set_auto_start": ("set_auto_start", "Turn auto-start on or off for a waiting job. Admins only.", WRITE),
-    "druckwerk_approve_job": ("approve_job", "Approve a job waiting for approval. Admins only.", WRITE),
-    "druckwerk_reject_job": ("reject_job", "Reject a job waiting for approval. Admins only.", CANCEL),
+    "druckwerk_approve_job": ("approve_job", "Approve a job waiting for approval, a review with the chosen variant. Admins only.", WRITE),
+    "druckwerk_reject_job": ("reject_job", "Reject a job waiting for approval, a review with a note what to change. Admins only.", CANCEL),
     "druckwerk_retry_job": ("retry_job", "Put a failed or cancelled job back into the queue. Admins only.", WRITE),
     "druckwerk_start_next": ("start_next", "Start the next queued job on a printer." + SAFETY,
                              hints(False, destructive=True, open_world=True)),
@@ -505,6 +558,8 @@ def field_schema(f):
     elif kind == "options":
         out = {"type": "object", "properties": {k: field_schema(v) for k, v in OPTIONS.items()},
                "additionalProperties": False}
+    elif kind == "variants":
+        out = {"type": "array", "items": VARIANT_ITEM}
     else:
         out = {"type": "string", **({"maxLength": 80} if kind == "name" else {})}
     if "tool" in f:
@@ -601,6 +656,19 @@ def check(f, v, strict, path):
         if not isinstance(items, list):
             invalid("expected a list", path)
         return [check({"kind": "string"}, x, strict, "%s[%d]" % (path, i)) for i, x in enumerate(items)]
+    if kind == "variants":
+        if not isinstance(v, list):
+            invalid("expected a list", path)
+        for i, item in enumerate(v):
+            if not isinstance(item, dict) or not all(isinstance(x, str) for x in item.values()):
+                invalid("expected a dictionary of text", "%s[%d]" % (path, i))
+            for key in item:
+                if key not in VARIANT_ITEM["properties"]:
+                    raise ValueError("extra keys not allowed @ data%s[%d]['%s']" % (path, i, key))
+            for key in VARIANT_ITEM["required"]:
+                if key not in item:
+                    raise ValueError("required key not provided @ data%s[%d]['%s']" % (path, i, key))
+        return v
     return validate(OPTIONS, v, strict, path)  # kind options
 
 
@@ -706,13 +774,20 @@ class Ops:
             "printers": snap.get("printers", []),
         }
 
-    def add_to_queue(self, file, target="any", model=None, options=None, name=None):
+    def add_to_queue(self, file, target="any", model=None, options=None, name=None, variants=None, default=None, review=None):
         if target != "any":
             target = self.serial(target)
         body = {"target": target, "options": options or {}}
         if name:
             body["name"] = name
-        body["file"] = file
+        if variants:
+            body["variants"] = variants
+        else:
+            body["file"] = file
+        if default:
+            body["default"] = default
+        if review:
+            body["review"] = True
         if target == "any":
             body["model"] = model or self.only_model()
         job = self.call("POST", "/api/queue", body, timeout=QUEUE_TIMEOUT)
@@ -742,11 +817,16 @@ class Ops:
     def set_auto_start(self, job_id, on):
         return self.job_action("auto-start", job_id, on=on)
 
-    def approve_job(self, job_id):
-        return self.job_action("approve", job_id)
+    def approve_job(self, job_id, variant=None):
+        return self.job_action("approve", job_id, variant=variant)
 
-    def reject_job(self, job_id):
-        return self.job_action("reject", job_id)
+    def reject_job(self, job_id, note=None):
+        return self.job_action("reject", job_id, note=note)
+
+    def get_review(self, job_id):
+        job = self.call("GET", f"/api/queue/{quote(job_id, safe='')}")
+        return {"job_id": job["id"], "name": job.get("name"), "state": job.get("state"), "error": job.get("error"),
+                "file": job.get("file"), "review": job.get("review")}
 
     def retry_job(self, job_id):
         return self.job_action("retry", job_id)

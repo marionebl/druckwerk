@@ -89,6 +89,8 @@ DRYING = {H2S: {0: {"name": "AMS 2 Pro", "lo": 45, "hi": 65, "until": None, "fil
 RESTART = {"until": 0.0}  # while NOW() is before this, every API call answers like Home Assistant that restarts
 START = {}  # serial -> {mode: sending|download|prepare, percent, stage}: a print start under way (test hook)
 MOCK_QUEUED = []  # what the UI sent to queue a slice, for the tests
+MOCK_GCODE_ASKED = []  # the ?variant of each queue G-code request
+MOCK_DECISIONS = []  # the bodies of approve and reject calls on a review job
 MOCK_SKIPPED = []  # the object id lists the UI sent to skip
 MOCK_OBJECTS = [{"id": 1, "name": "bin_left"}, {"id": 2, "name": "bin_right"}]  # the two labelled objects of gcode()
 
@@ -126,6 +128,30 @@ JOBS = [
     job("a00000000006", "drawer_divider_s_2026-11-27_v4b_p1s_better_2629fa.gcode.3mf", P1S, "u-alex", "queued", grams=8.9, cost=0.22),
     job("a00000000007", "vase_wide_walls.gcode.3mf", H2S, "u-alex", "queued", grams=30.0, cost=0.66, nozzle="0.6", bed="High Temp Plate"),  # the printer has 0.4
 ]
+REVIEW_ID = "a00000000008"
+REVIEW_HEIGHT = {"good": 0.24, "better": 0.2, "best": 0.12}  # the mock G-code follows the layer height of the variant
+
+
+def review_job():
+    """A plate of three variants waiting for a decision, one point and one area comment as the hub keeps them."""
+    t = int(NOW())
+    variants = [{"id": v, "label": v.capitalize(), "file": f"plate_{v}.gcode.3mf", "seconds": sec, "grams": g, "layer_height": REVIEW_HEIGHT[v]}
+                for v, sec, g in (("good", 6300, 73.7), ("better", 7500, 74.9), ("best", 11800, 76.2))]
+    comments = [
+        {"id": "c0ffee01", "at": t - 3600, "author": "Alex Admin", "user_id": "u-alex", "text": "The first wall looks rough here.", "variant": "better",
+         "layer": 12, "z": 2.4, "x": 44.0, "y": 44.0, "rect": None, "object": "Object 1", "feature": "Outer wall", "label": "Better, layer 12, Object 1, Outer wall"},
+        {"id": "c0ffee02", "at": t - 1800, "author": "Lena Tester", "user_id": "u-lena", "text": "Is this corner too thin?", "variant": "best",
+         "layer": 40, "z": 4.8, "x": 180.0, "y": 160.0, "rect": [160.0, 140.0, 200.0, 180.0], "object": None, "feature": None, "label": "Best, layer 40, area"}]
+    return job(REVIEW_ID, "plate_better.gcode.3mf", P1S, "u-lena", "pending_approval", name="Drawer divider plate", grams=74.9, cost=1.6,
+               review={"variants": variants, "default": "better", "variant": None, "comments": comments, "decision": None})
+
+
+def reset_review():
+    for lst in (JOBS, HISTORY):
+        lst[:] = [x for x in lst if x["id"] != REVIEW_ID]
+    JOBS.append(review_job())
+
+
 JOBS[1]["name"] = "Cable clips for the desk"
 JOBS[2]["bed"] = "High Temp Plate"  # the printer has the High Temp Plate
 JOBS[3]["bed"] = None  # a file that does not say
@@ -228,6 +254,7 @@ HISTORY[0].update(name="Benchy for the shelf", started_at=NOW() - 28 * 3600, pri
 HISTORY[4].update(name="Cable clip set (desk)", slice_job=SLICE_JOB, slice=slice_of("best", 2520, 12.5, "cable_clip_set.stl"),
                   options=dict(HISTORY[4]["options"], timelapse=True, flow_cali="auto", bed_leveling=False))
 HISTORY[3].pop("printer", None)
+reset_review()
 TASK_JOB = {5: "b00000000001", 4: "b00000000002", 3: "b00000000003", 8: "b00000000005"}
 SLOW = {}  # test hook: path fragment -> seconds to wait before answering
 # Cloud tasks: (id, title, printer, hours ago, status, minutes, grams, user id or None for "not started here", cost)
@@ -328,7 +355,7 @@ def settings_out(item):
             "all": SETTINGS_ALL}
 
 
-JOB_FIELDS = ("placement", "id", "name", "state", "error", "file", "source", "target", "model", "filaments", "options", "spools_used", "grams", "print_seconds",
+JOB_FIELDS = ("review", "placement", "id", "name", "state", "error", "file", "source", "target", "model", "filaments", "options", "spools_used", "grams", "print_seconds",
               "cost", "plate_png", "slice_job", "slice", "owner_user_id", "owner_name", "created_at", "started_at", "finished_at")
 
 
@@ -404,14 +431,15 @@ def camera_svg(p):
             f'<text x="16" y="344" font-size="14" fill="#8b949e" font-family="monospace">mock camera {t:02d}s</text></svg>')
 
 
-def gcode():
+def gcode(height=0.2):
     if os.environ.get("MOCK_GCODE"):  # try the viewer on a real file
         return open(os.environ["MOCK_GCODE"], encoding="latin-1").read()
     """Two objects the way the vendor slicer writes them: label markers, ; FEATURE: comments, config tail with the plate."""
     out = ["; mock gcode", "M83"]
-    box = {1: (40, 40, 100, 100, 60), 2: (150, 130, 210, 190, 40)}  # x0, y0, x1, y1, layers
-    for n in range(60):
-        z = 0.2 * (n + 1)
+    total = round(12 / height)  # the plate is 12 mm high at every layer height
+    box = {1: (40, 40, 100, 100, total), 2: (150, 130, 210, 190, round(total * 2 / 3))}  # x0, y0, x1, y1, layers
+    for n in range(total):
+        z = height * (n + 1)
         out += ["; CHANGE_LAYER", f"; Z_HEIGHT: {z:.2f}", f"G1 Z{z:.2f}"]
         for oid, (x0, y0, x1, y1, layers) in box.items():
             if n >= layers:
@@ -540,6 +568,41 @@ def is_admin_for(ident, j):
     return IDENT[ident]["is_admin"]
 
 
+def find_any(id_):
+    return next((j for j in JOBS + HISTORY if j["id"] == id_), None)
+
+
+def review_comment(ident, j, b, cid=None):
+    """POST/DELETE of a comment: an admin or the owner may add while the job waits; the author or an admin may delete."""
+    uid, admin = IDENT[ident]["user_id"], IDENT[ident]["is_admin"]
+    rv = j.get("review")
+    if not rv:
+        raise Err(404, "this job has no review")
+    if j["state"] != "pending_approval":
+        raise Err(409, "comments are only possible while the job waits for approval")
+    if cid:
+        c = next((x for x in rv["comments"] if x["id"] == cid), None)
+        if not c:
+            raise Err(404, "no such comment")
+        if not (admin or c["user_id"] == uid):
+            raise Err(403, "rule: only the author or an admin may delete a comment")
+        rv["comments"].remove(c)
+        return {"deleted": cid}
+    if not (admin or j["owner_user_id"] == uid):
+        raise Err(403, "rule: only the owner or an admin may comment")
+    text = str(b.get("text") or "").strip()
+    if not text or len(text) > 2000:
+        raise Err(400, "text must have 1 to 2000 characters")
+    if b.get("variant") not in [v["id"] for v in rv["variants"]]:
+        raise Err(400, "unknown variant")
+    c = {"id": secrets.token_hex(4), "at": int(NOW()), "author": IDENT[ident]["name"], "user_id": uid, "text": text}
+    for k in ("variant", "layer", "z", "x", "y", "rect", "object", "feature"):
+        c[k] = b.get(k)
+    c["label"] = str(b.get("label") or "")[:200]
+    rv["comments"].append(c)
+    return c
+
+
 def find(id_):
     for j in JOBS:
         if j["id"] == id_:
@@ -582,10 +645,26 @@ def job_action(ident, jid, action, body):
     elif action in ("approve", "reject", "skip", "move"):
         if not admin:
             raise Err(403, "rule: only admins of the printer may %s jobs" % action)
+        rv = j.get("review")
         if action == "approve":
+            if rv:
+                v = next((x for x in rv["variants"] if x["id"] == (body.get("variant") or rv["default"])), None)
+                if not v:
+                    raise Err(400, "unknown variant")
+                j.update(file=v["file"], grams=v["grams"])
+                rv["variant"] = v["id"]
+                rv["decision"] = {"state": "approved", "variant": v["id"], "note": "", "by": IDENT[ident]["name"], "at": int(NOW())}
+                MOCK_DECISIONS.append(dict(body))
             j["state"] = "queued"
         elif action == "reject":
+            note = str(body.get("note") or "").strip()
+            if len(note) > 2000:
+                raise Err(400, "note is too long")
             j["state"] = "cancelled"; j["error"] = "rejected by an admin"; JOBS.remove(j); HISTORY.insert(0, j); j["finished_at"] = NOW()
+            if rv:
+                j["error"] = "changes requested: " + note if note else "changes requested"
+                rv["decision"] = {"state": "changes_requested", "variant": None, "note": note, "by": IDENT[ident]["name"], "at": int(NOW())}
+                MOCK_DECISIONS.append(dict(body))
         elif action == "skip":
             JOBS.remove(j); JOBS.append(j)
         else:
@@ -928,8 +1007,28 @@ class H(BaseHTTPRequestHandler):
         r = re.fullmatch(r"api/queue/([0-9a-f]{12})/plate\.png", path)
         if r:
             return svg(plate_svg(r.group(1)))
-        if re.fullmatch(r"api/queue/([0-9a-f]{12})/gcode", path) and m == "GET":
-            return (200, gcode().encode(), "text/plain")
+        r = re.fullmatch(r"api/queue/([0-9a-f]{12})/gcode", path)
+        if r and m == "GET":
+            v, jb = (q.get("variant") or [None])[0], find_any(r.group(1))
+            if v and not (jb and jb.get("review") and any(x["id"] == v for x in jb["review"]["variants"])):
+                raise Err(404, "no such variant")
+            MOCK_GCODE_ASKED.append(v)
+            return (200, gcode(REVIEW_HEIGHT.get(v, 0.2)).encode(), "text/plain")
+        r = re.fullmatch(r"api/queue/([0-9a-f]{12})", path)
+        if r and m == "GET":  # a review job stays readable after it left the queue
+            jb = find_any(r.group(1))
+            if not jb or not sees(ident, jb):
+                raise Err(404, "no such job")
+            return ok(jb)
+        r = re.fullmatch(r"api/queue/([0-9a-f]{12})/comments(?:/([0-9a-f]{8}))?", path)
+        if r and m in ("POST", "DELETE"):
+            jb = find_any(r.group(1))
+            if not jb or not sees(ident, jb):
+                raise Err(404, "no such job")
+            return ok(review_comment(ident, jb, J() if m == "POST" else {}, r.group(2) if m == "DELETE" else None))
+        if path == "api/_mock/review/reset":  # test hook: the review job as the page starts with
+            reset_review(); MOCK_DECISIONS.clear(); MOCK_GCODE_ASKED.clear()
+            return ok({"id": REVIEW_ID})
         r = re.fullmatch(r"api/queue/([0-9a-f]{12})/auto-start", path)
         if r and m == "POST":
             if not admin:

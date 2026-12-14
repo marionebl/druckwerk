@@ -93,6 +93,8 @@ class Notifier:
                 self.notify_owners(serial, "%s asks to put a %s mm %snozzle into %s%s" % (
                     r.get("user_name") or "Someone", r.get("diameter"), r.get("type", "").replace("_", " ") + " " if r.get("type") else "",
                     r.get("printer_name") or serial, note))
+            elif etype == "approval_needed" and job.get("review"):
+                self.notify_admins(serial, "%s is ready for review" % (job.get("name") or job.get("file")))
             elif etype == "approval_needed":
                 self.notify_admins(serial, "%s needs approval to %s %s" % (
                     job.get("owner_name") or "Someone", "dry" if job.get("kind") == "dry" else "print",

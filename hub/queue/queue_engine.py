@@ -36,6 +36,8 @@ OPTIONS = {"timelapse": False, "bed_leveling": True, "use_ams": True, "flow_cali
 TRI = ("bed_leveling", "flow_cali", "nozzle_offset_cali")
 BED_TYPES = ("auto", "cool_plate", "eng_plate", "hot_plate", "textured_plate", "supertack_plate", "3d_effect_plate")
 NAME_MAX = 80
+VARIANT_ID = re.compile(r"[a-z0-9_-]{1,20}")
+VARIANTS_MAX, COMMENT_MAX, NOTE_MAX = 3, 2000, 2000
 # Drying limits: the dryers of AMS 2 Pro (45 to 65) and AMS HT (45 to 85); the bridge checks the exact unit.
 DRY_TEMP, DRY_HOURS = (45, 85), (1, 72)
 QUIET_TRIES = 3  # bridge calls for the silent level before the job prints at normal speed
@@ -76,6 +78,60 @@ def _option(k, v):
     return v
 
 
+def _num(v, what):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError("%s must be a number" % what)
+    return v
+
+
+def _text(v, what, limit, empty=False):
+    if not isinstance(v, str) or len(v) > limit or (not empty and not v.strip()):
+        raise ValueError("%s must be text of %s%d characters" % (what, "at most " if empty else "1 to ", limit))
+    return v
+
+
+def _review(spec):
+    """The review part of a new job: 1 to 3 variants with distinct ids, files in the share, and the one shown first."""
+    variants, default = (spec or {}).get("variants"), (spec or {}).get("default")
+    if not isinstance(variants, list) or not 1 <= len(variants) <= VARIANTS_MAX:
+        raise ValueError("variants must be a list of 1 to %d entries" % VARIANTS_MAX)
+    out = []
+    for v in variants:
+        if not isinstance(v, dict) or not VARIANT_ID.fullmatch(str(v.get("id"))):
+            raise ValueError("each variant needs an id of 1 to 20 characters: a-z, 0-9, _ or -")
+        f = v.get("file")
+        if not isinstance(f, str) or not f.endswith(".gcode.3mf") or "/" in f or ".." in f:
+            raise ValueError("a variant file must be a .gcode.3mf name in the share")
+        if any(o["id"] == v["id"] for o in out):
+            raise ValueError("variant ids must differ")
+        out.append({"id": v["id"], "label": _text(v.get("label") or v["id"].capitalize(), "label", 40), "file": f,
+                    "seconds": v.get("seconds"), "grams": v.get("grams"), "layer_height": v.get("layer_height")})
+    if default is None:
+        default = out[0]["id"]
+    if default not in [v["id"] for v in out]:
+        raise ValueError("default must be the id of a variant")
+    return {"variants": out, "default": default, "variant": None, "comments": [], "decision": None}
+
+
+def _comment(b):
+    """The fields of a comment from a request; the label is made by the UI."""
+    if not isinstance(b, dict):
+        raise ValueError("a comment must be an object")
+    layer = b.get("layer")
+    if isinstance(layer, bool) or not isinstance(layer, int) or layer < 0:
+        raise ValueError("layer must be a whole number from 0")
+    rect = b.get("rect")
+    if rect is not None and not (isinstance(rect, list) and len(rect) == 4):
+        raise ValueError("rect must be [x0, y0, x1, y1] or null")
+    out = {"text": _text(b.get("text"), "text", COMMENT_MAX), "variant": b.get("variant"), "layer": layer,
+           "z": _num(b.get("z"), "z"), "x": _num(b.get("x"), "x"), "y": _num(b.get("y"), "y"),
+           "rect": None if rect is None else [_num(n, "rect") for n in rect]}
+    for k in ("object", "feature"):
+        out[k] = None if b.get(k) is None else _text(b[k], k, 80)
+    out["label"] = _text(b.get("label") or "", "label", 200, empty=True)
+    return out
+
+
 def _seconds(job):
     """How long a job keeps its printer busy, 0 when unknown."""
     if job.get("kind") == "dry":
@@ -91,7 +147,7 @@ def _tray_ok(v):
 class Queue:
     def __init__(self, registry, data_dir, get_state, call_service, get_trays=None,
                  clock=time.time, start_timeout=START_TIMEOUT, job_allowed=None, dry=None, send_print=None, get_nozzle=None, get_bed=None, get_requests=None,
-                 get_start_state=None, on_drop=None, has_file=None, busy_until=None, set_speed=None, stop_print=None, planner=None, detect_plate=None):
+                 get_start_state=None, on_drop=None, on_drop_file=None, on_adopt=None, has_file=None, busy_until=None, set_speed=None, stop_print=None, planner=None, detect_plate=None):
         self.registry = registry
         self.planner = planner
         self.path = os.path.join(data_dir, "queue.json")
@@ -99,6 +155,8 @@ class Queue:
         self.get_start_state = get_start_state or get_state
         # on_drop(job): the job left the history, so its files can go. has_file(job): the job's file still exists.
         self.on_drop, self.has_file = on_drop, has_file
+        # on_drop_file(name): a variant file of a review job goes. on_adopt(job): job["file"] changed; read the slice facts from it again.
+        self.on_drop_file, self.on_adopt = on_drop_file, on_adopt
         # busy_until(serial) -> unix time the printer's current print ends (also one Druckwerk did not start), or None.
         self.busy_until = busy_until or (lambda serial: None)
         self.send_print = send_print  # send_print(data) sends one file; raises with the refusal text
@@ -150,6 +208,26 @@ class Queue:
             except Exception:  # noqa: BLE001 - a file that stays must not stop the queue
                 pass
 
+    def get_job(self, job_id):
+        return self.find_any(job_id)
+
+    def find_any(self, job_id):
+        """A job in the queue or in the history."""
+        with self.lock:
+            for j in self.jobs + self.history:
+                if j["id"] == job_id:
+                    return j
+        raise NotFound("no such job")
+
+    def _drop_variants(self, job, keep=None):
+        """The variant files of a review job that is not going to print (all of them, or all but `keep`)."""
+        for v in (job.get("review") or {}).get("variants", []):
+            if v["id"] != keep and self.on_drop_file:
+                try:
+                    self.on_drop_file(v["file"])
+                except Exception:  # noqa: BLE001 - a file that stays must not stop the queue
+                    pass
+
     def _finish(self, job, state, error=None):
         before = job["state"]
         job.update(state=state, error=error, finished_at=self.clock())
@@ -163,7 +241,7 @@ class Queue:
 
     # -- jobs --
     def add(self, file, source="", target="any", model="", filaments=None, options=None,
-            owner_user_id=None, owner_name="", pending=False, name=None):
+            owner_user_id=None, owner_name="", pending=False, name=None, review=None):
         if not str(file or "").endswith(".gcode.3mf") or "/" in file or ".." in file:
             raise ValueError("file must be a .gcode.3mf name in the share")
         target = self._check_target(target, model)
@@ -171,6 +249,7 @@ class Queue:
         for k, v in (options or {}).items():
             opts[k] = _option(k, v)
         name = _name(name, file[:-len(".gcode.3mf")])
+        review = _review(review) if review else None
         fil = []
         for f in filaments or []:
             if not f.get("type"):
@@ -179,9 +258,11 @@ class Queue:
         job = {"id": secrets.token_hex(6), "kind": "print", "name": name, "file": file, "source": source or file,
                "target": target, "model": model if target == "any" else "",
                "filaments": fil, "options": opts, "error": None,
-               "state": "pending_approval" if pending else "queued",
+               "state": "pending_approval" if pending or review else "queued",
                "owner_user_id": owner_user_id, "owner_name": owner_name,
                "created_at": self.clock()}
+        if review:
+            job["review"] = review
         with self.lock:
             self.jobs.append(job)
             self._save()
@@ -313,6 +394,8 @@ class Queue:
                 return self._stop(job)
             if job["state"] not in WAITING:
                 raise QueueError("this job has ended")
+            if (job.get("review") or {}).get("variant") is None:
+                self._drop_variants(job)  # nothing was chosen: no variant file will ever print
             self._finish(job, "cancelled")
             self._save()
             return job
@@ -347,23 +430,81 @@ class Queue:
             self._save()
             return job
 
-    def approve(self, job_id):
+    def approve(self, job_id, variant=None, by=""):
+        """A review job takes the chosen variant (the default when none is named): its file becomes the job's file."""
         with self.lock:
             job = self._find(job_id)
             if job["state"] != "pending_approval":
                 raise QueueError("job is not waiting for approval")
+            review = job.get("review")
+            if review:
+                variant = variant or review["default"]
+                chosen = next((v for v in review["variants"] if v["id"] == variant), None)
+                if not chosen:
+                    raise ValueError("variant must be one of: " + ", ".join(v["id"] for v in review["variants"]))
+                old, job["file"] = job["file"], chosen["file"]
+                try:
+                    if self.on_adopt:
+                        self.on_adopt(job)
+                except Exception as e:  # noqa: BLE001 - the file is unreadable: the job keeps waiting on its old file
+                    job["file"] = old
+                    raise QueueError("cannot read %s: %s" % (chosen["file"], str(e) or e.__class__.__name__))
+                review["variant"] = variant
+                review["decision"] = {"state": "approved", "variant": variant, "note": "", "by": by, "at": self.clock()}
+                self._drop_variants(job, keep=variant)
+            elif variant is not None:
+                raise ValueError("this job has no variants")
             job["state"] = "queued"
             self._save()
             return job
 
-    def reject(self, job_id):
+    def reject(self, job_id, note=None, by=""):
+        """A review job is a request for changes: its decision keeps the note, the comments stay readable in the history."""
+        if note is not None:
+            _text(note, "note", NOTE_MAX, empty=True)
         with self.lock:
             job = self._find(job_id)
             if job["state"] != "pending_approval":
                 raise QueueError("job is not waiting for approval")
-            self._finish(job, "cancelled", "rejected")
+            note = (note or "").strip()
+            review = job.get("review")
+            if review:
+                review["decision"] = {"state": "changes_requested", "variant": None, "note": note, "by": by, "at": self.clock()}
+                self._drop_variants(job)
+            self._finish(job, "cancelled", ("changes requested: " + note if note else "changes requested") if review
+                         else ("rejected: " + note if note else "rejected"))
             self._save()
             return job
+
+    def _review_job(self, job_id):
+        job = self._find(job_id)
+        if not job.get("review"):
+            raise QueueError("this job has no review")
+        if job["state"] != "pending_approval":
+            raise QueueError("comments are open only while the job is waiting for approval")
+        return job
+
+    def add_comment(self, job_id, fields, author="", user_id=""):
+        with self.lock:
+            job = self._review_job(job_id)
+            c = _comment(fields)
+            if c["variant"] not in [v["id"] for v in job["review"]["variants"]]:
+                raise ValueError("variant must be one of this job's variants")
+            c = dict({"id": secrets.token_hex(4), "at": int(self.clock()), "author": author or "Someone", "user_id": user_id or None}, **c)
+            job["review"]["comments"].append(c)
+            self._save()
+            return c
+
+    def delete_comment(self, job_id, comment_id):
+        with self.lock:
+            job = self._review_job(job_id)
+            comments = job["review"]["comments"]
+            hit = next((c for c in comments if c["id"] == comment_id), None)
+            if not hit:
+                raise NotFound("no such comment")
+            comments.remove(hit)
+            self._save()
+            return {"removed": comment_id}
 
     def skip(self, job_id):
         """Send a waiting job to the end of the queue."""

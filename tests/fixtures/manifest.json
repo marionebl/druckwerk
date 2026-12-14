@@ -216,7 +216,7 @@
         "file": {
           "required": true,
           "title": "File",
-          "description": "Name of a sliced .gcode.3mf in the share, or an absolute path under /media or /share to one.",
+          "description": "Name of a sliced .gcode.3mf in the share, or an absolute path under /media or /share to one. Ignored when variants are given (then use the default variant's file).",
           "example": "benchy_better_h2s.gcode.3mf",
           "selector": {
             "text": {}
@@ -260,6 +260,38 @@
           "example": "Benchy for Anna",
           "selector": {
             "text": {}
+          }
+        },
+        "variants": {
+          "required": false,
+          "title": "Variants",
+          "description": "Plate review: up to 3 sliced variants of one plate, each {id, label, file}. The job waits for approval and a person picks one in the app (comments, approve or request changes). file is then ignored.",
+          "example": [
+            {
+              "id": "good",
+              "label": "Good",
+              "file": "benchy_good.gcode.3mf"
+            }
+          ],
+          "selector": {
+            "object": {}
+          }
+        },
+        "default": {
+          "required": false,
+          "title": "Default variant",
+          "description": "The id of the variant shown first. Left out: the first variant.",
+          "example": "better",
+          "selector": {
+            "text": {}
+          }
+        },
+        "review": {
+          "required": false,
+          "title": "Review",
+          "description": "Plate review with the single file: the job waits for approval in the app, whatever the grants say.",
+          "selector": {
+            "boolean": {}
           }
         }
       }
@@ -407,7 +439,7 @@
     },
     {
       "name": "approve_job",
-      "description": "Approves a job that waits for approval so it becomes queued. Printer admins only.",
+      "description": "Approves a job that waits for approval so it becomes queued. For a plate review it takes the chosen variant; the other variants are removed. Printer admins only.",
       "response": "optional",
       "serial_fields": [],
       "title": "Approve job",
@@ -420,15 +452,51 @@
           "selector": {
             "text": {}
           }
+        },
+        "variant": {
+          "required": false,
+          "title": "Variant",
+          "description": "Plate review: the id of the variant to print. Left out: the review's default variant.",
+          "example": "better",
+          "selector": {
+            "text": {}
+          }
         }
       }
     },
     {
       "name": "reject_job",
-      "description": "Rejects a job that waits for approval; it is cancelled. Printer admins only.",
+      "description": "Rejects a job that waits for approval; it is cancelled. For a plate review this requests changes: the note is kept with the decision. Printer admins only.",
       "response": "optional",
       "serial_fields": [],
       "title": "Reject job",
+      "fields": {
+        "job_id": {
+          "required": true,
+          "title": "Job",
+          "description": "Queue job id (12 hex characters) from get_queue.",
+          "example": "a1b2c3d4e5f6",
+          "selector": {
+            "text": {}
+          }
+        },
+        "note": {
+          "required": false,
+          "title": "Note",
+          "description": "What to change, up to 2000 characters. Kept with the decision of a plate review.",
+          "example": "Walls too thin",
+          "selector": {
+            "text": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "get_review",
+      "description": "Returns a plate review: the job's state and name and its review: the variants (label, file, print time, grams, layer height), the comments of the person (each with variant, layer, bed position, object, feature and text) and the decision (approved with the chosen variant, or changes requested with the note). Works for a job in the queue and in the history. Read-only.",
+      "response": "only",
+      "serial_fields": [],
+      "title": "Get review",
       "fields": {
         "job_id": {
           "required": true,
@@ -738,7 +806,7 @@
       },
       {
         "name": "druckwerk_add_to_queue",
-        "description": "Add a job to the queue from a sliced .gcode.3mf name in the share. Does not start a print.",
+        "description": "Add a job to the queue from a sliced .gcode.3mf name in the share. Does not start a print. With variants (or review) the person reviews the plate in the app first.",
         "annotations": {
           "read_only": false,
           "destructive": false,
@@ -750,7 +818,7 @@
           "properties": {
             "file": {
               "type": "string",
-              "description": "Sliced .gcode.3mf name in the share"
+              "description": "Sliced .gcode.3mf name in the share; with variants use the default variant's file"
             },
             "target": {
               "type": "string",
@@ -841,10 +909,63 @@
               "type": "string",
               "maxLength": 80,
               "description": "Name of the print, shown in the queue and the live activity (80 characters)"
+            },
+            "variants": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "file"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "file": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "description": "Plate review: up to 3 variants {id (a-z, 0-9, _, -), label, file}; the job waits for the person's choice"
+            },
+            "default": {
+              "type": "string",
+              "description": "Id of the variant shown first"
+            },
+            "review": {
+              "type": "boolean",
+              "description": "True to have the person review the plate in the app before it is queued"
             }
           },
           "required": [
             "file"
+          ]
+        }
+      },
+      {
+        "name": "druckwerk_get_review",
+        "description": "Read a plate review: variants, the person's comments and the decision (approved variant or requested changes with note), for a job in the queue or the history.",
+        "annotations": {
+          "read_only": true,
+          "destructive": false,
+          "idempotent": true,
+          "open_world": false
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "job_id": {
+              "type": "string",
+              "description": "Queue job id of the review job"
+            }
+          },
+          "required": [
+            "job_id"
           ]
         }
       },
@@ -984,7 +1105,7 @@
       },
       {
         "name": "druckwerk_approve_job",
-        "description": "Approve a job waiting for approval. Admins only.",
+        "description": "Approve a job waiting for approval, a review with the chosen variant. Admins only.",
         "annotations": {
           "read_only": false,
           "destructive": false,
@@ -997,6 +1118,10 @@
             "job_id": {
               "type": "string",
               "description": "Queue job id from druckwerk_get_queue"
+            },
+            "variant": {
+              "type": "string",
+              "description": "Plate review: id of the variant to print"
             }
           },
           "required": [
@@ -1006,7 +1131,7 @@
       },
       {
         "name": "druckwerk_reject_job",
-        "description": "Reject a job waiting for approval. Admins only.",
+        "description": "Reject a job waiting for approval, a review with a note what to change. Admins only.",
         "annotations": {
           "read_only": false,
           "destructive": true,
@@ -1019,6 +1144,10 @@
             "job_id": {
               "type": "string",
               "description": "Queue job id from druckwerk_get_queue"
+            },
+            "note": {
+              "type": "string",
+              "description": "What to change (2000 characters)"
             }
           },
           "required": [
@@ -1141,5 +1270,5 @@
       }
     ]
   },
-  "revision": "aceab9bc863f"
+  "revision": "c4ae20483ece"
 }

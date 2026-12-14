@@ -18,7 +18,7 @@ export function confirmCancel(j) {
     h('div', { class: 'row', style: 'gap:8px' }, btn('Stop print', () => close(true), 'danger'), btn('Keep printing', () => close(false)))));
 }
 export const STATE = { pending_approval: ['Needs approval', 'warn'], queued: ['Queued', ''], sending: ['Sending', 'ok'], starting: ['Starting', 'ok'], printing: ['Printing', 'ok'], drying: ['Drying', 'ok'], done: ['Done', 'ok'], failed: ['Failed', 'err'], cancelled: ['Cancelled', ''] };
-export const stateOf = (j) => (j.cancel_requested ? ['Cancelling', 'warn'] : STATE[j.state] || [j.state, '']);
+export const stateOf = (j) => (j.cancel_requested ? ['Cancelling', 'warn'] : j.review && j.state === 'pending_approval' ? ['Needs review', 'warn'] : STATE[j.state] || [j.state, '']);
 export const PLATES = ['Textured PEI Plate', 'Cool Plate', 'Engineering Plate', 'High Temp Plate', 'Supertack Plate'];
 export const shortPlate = (name) => String(name || '').replace(/ Plate$/, '');
 // The "Plate in the printer" choice of a start: Camera (the default) or a plate that overrides the camera. All lines share
@@ -280,7 +280,9 @@ export function jobRow(j, o) {
   if (canOrder && waiting) acts.push(
     h('button', { class: 'icon-btn', 'aria-label': 'Move up', disabled: idx === 0, onclick: () => step(-1) }, icon('up')),
     h('button', { class: 'icon-btn', 'aria-label': 'Move down', disabled: idx === group.length - 1, onclick: () => step(1) }, icon('down')));
-  if (pending && admin) acts.push(btn('Approve', () => act('approve', undefined, 'Approved'), 'sm primary'), btn('Reject', () => act('reject', undefined, 'Rejected'), 'sm danger'));
+  // A review job is decided on its page: the choice needs the variants and the comments.
+  if (pending && admin && j.review) acts.push(btn('Review', () => ctx.go('#/queue/' + j.id), 'sm primary'));
+  else if (pending && admin) acts.push(btn('Approve', () => act('approve', undefined, 'Approved'), 'sm primary'), btn('Reject', () => act('reject', undefined, 'Rejected'), 'sm danger'));
   const blocked = waiting ? waitText(j) : '';
   const why = blocked ? blocked + '.' : waiting ? e.nozzleWhy(j) : '';
   const plateWhy = waiting ? e.plateWhy(j) : '';
