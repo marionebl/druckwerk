@@ -80,6 +80,19 @@ def test_a_sliced_file_under_media_is_copied_into_the_share_and_queued(hub, tmp_
     assert os.path.exists(src)  # the original stays
 
 
+def test_a_name_from_the_file_list_is_copied_from_the_media_folder(hub, tmp_path):
+    # The file list and uploads use the media folder; a bare name that is only there must not queue a job without a file.
+    hub.setup_printers()
+    roots(hub, tmp_path)
+    os.makedirs(hub.app.media_dir, exist_ok=True)
+    src = make_3mf(os.path.join(hub.app.media_dir, "strip_h2s.gcode.3mf"))
+    st, job = hub.req("POST", "/api/queue", {"file": "strip_h2s.gcode.3mf", "target": SERIAL}, user=ADMIN)
+    assert st == 200 and job["file"].startswith("strip_h2s_") and job["source"] == "strip_h2s.gcode.3mf"
+    with open(os.path.join(hub.s.SHARE, job["file"]), "rb") as f, open(src, "rb") as g:
+        assert f.read() == g.read()
+    assert hub.req("GET", "/api/queue/%s/gcode" % job["id"], user=ADMIN)[0] == 200
+
+
 def test_paths_outside_media_and_share_are_refused(hub, tmp_path):
     hub.setup_printers()
     media = roots(hub, tmp_path)
