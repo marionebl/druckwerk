@@ -177,8 +177,12 @@ export const api = {
   // queue
   queue: () => get('api/queue'),
   jobAction: (id, action, body) => post(`api/queue/${q(id)}/${action}`, body),
-  queueGcode: async (id) => {
-    const r = await fetch(`api/queue/${q(id)}/gcode`);
+  // One job, also after it left the queue (a review job stays readable with its comments and decision).
+  queueOne: (id) => call('GET', `api/queue/${q(id)}`),
+  addComment: (id, body) => post(`api/queue/${q(id)}/comments`, body),
+  deleteComment: (id, cid) => del(`api/queue/${q(id)}/comments/${q(cid)}`),
+  queueGcode: async (id, variant) => {
+    const r = await fetch(`api/queue/${q(id)}/gcode` + (variant ? `?variant=${q(variant)}` : ''));
     if (!r.ok) throw new ApiError(r.status, 'No G-code preview');
     return r.text();
   },

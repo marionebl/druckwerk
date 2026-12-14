@@ -8,6 +8,8 @@ const TRAVEL = 'Travel';
 const color = (f) => (f === TRAVEL ? '#6b7683' : FEATURE[f] || '#dddddd');
 // Colours of an object picked for skipping on the printer and of one the printer already skipped.
 const TINT = { pick: '#ff3b30', skipped: '#59616b' };
+// Colour by object: one colour per object, in the order of the file.
+const OBJ = ['#4cc9f0', '#ff8a3d', '#06d6a0', '#ef476f', '#ffd166', '#9b5de5', '#8ecae6', '#f4a261'];
 const BG = 0x15181c;
 const HOME = { az: -0.6, el: 0.62 };
 
@@ -61,7 +63,8 @@ async function parseText(text) {
 let cache = { text: null, result: null };
 let live = null; // only one WebGL context at a time, browsers cap them
 
-export function gcodePreview() {
+// opts.review adds colour by object, the object list and a comment mode (click a toolpath, drag a rectangle on the bed).
+export function gcodePreview(opts = {}) {
   live?.();
   const canvas = h('canvas', { class: 'view3d', role: 'img', 'aria-label': '3D G-code preview', tabindex: 0 });
   const viewport = h('div', { class: 'viewport' }, canvas);
@@ -83,14 +86,18 @@ export function gcodePreview() {
   const keepKey = h('button', { type: 'button', class: 'key plain-key', 'aria-pressed': 'true', 'data-key': 'keep', onclick: () => { S.keep = !S.keep; sync(); } }, h('i', { class: 'keep' }), 'Keep-out (toolhead)');
   const legend2 = h('div', { class: 'legend', hidden: true }, partsKey, keepKey);
   const tip = h('div', { class: 'tip', hidden: true });
-  viewport.append(tip);
+  const pins = h('div', { class: 'pins' });
+  viewport.append(tip, pins);
+  const byBtns = ['feature', 'object'].map((k) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(k === 'feature'), 'data-by': k, onclick: () => { S.by = k; sync(); } }, k === 'feature' ? 'Feature' : 'Object'));
+  const objectList = h('div', { class: 'objects' });
+  const colourRow = opts.review ? h('div', { class: 'row tools', 'data-colour': '' }, h('small', { class: 'muted' }, 'Colour by'), byBtns) : null;
   const node = h('div', { class: 'stack preview3d', style: 'gap:8px' }, viewport,
     h('div', { class: 'row tools' }, resetBtn, travelBtn, modelBtn, partsBtn, oneBtn), label, range,
-    h('label', { class: 'explode' }, h('small', null, 'Explode'), explode, explodeNote), legend, legend2);
+    h('label', { class: 'explode' }, h('small', null, 'Explode'), explode, explodeNote), legend, legend2, colourRow, opts.review ? objectList : null);
 
-  const S = { from: 0, to: 0, one: false, travel: false, model: true, parts: true, keep: true, explode: 0, off: new Set(), pick: false, marked: new Set(), skipped: new Set() };
+  const S = { by: 'feature', hide: new Set(), comment: false, from: 0, to: 0, one: false, travel: false, model: true, parts: true, keep: true, explode: 0, off: new Set(), pick: false, marked: new Set(), skipped: new Set() };
   let P = null, off = [0, 0], partsGrp = null, keepGrp = null, prisms = [], extra = [];  // placement, its shift, and what it draws
-  let T, renderer, scene, camera, world, meshes = [], solids = [], solidData = null, clip = [], R = null, plateC = [0, 0], objC = new Map(), objLabel = new Map(), zmax = 1, dirty = false, gone = false;
+  let T, renderer, scene, camera, world, meshes = [], solids = [], solidData = null, clip = [], R = null, plateC = [0, 0], objC = new Map(), objLabel = new Map(), zmax = 1, dirty = false, gone = false, objIdx = new Map(), M = [], rects = [], band = null;
   const mats = new Map();
   const view = { az: HOME.az, el: HOME.el, r: 300, tx: 0, ty: 0, tz: 0 };
   let home = { ...view }, ro = null, fit = null, fitted = false;
@@ -113,6 +120,7 @@ export function gcodePreview() {
     camera.lookAt(view.tx, view.ty, view.tz);
     camera.near = Math.max(0.5, r / 100); camera.far = r * 20;
     camera.updateProjectionMatrix();
+    layoutPins();
     draw();
   }
   // Home view: fit the plate and the print, using the narrower of the two field-of-view angles.
@@ -144,7 +152,7 @@ export function gcodePreview() {
     const zoom = (f) => { view.r = Math.min(Math.max(view.r * f, home.r / 20), home.r * 6); };
     canvas.addEventListener('pointerdown', (e) => {
       canvas.setPointerCapture(e.pointerId); ptr.set(e.pointerId, [e.clientX, e.clientY]);
-      mode = ptr.size > 1 ? 'two' : (e.button === 2 || e.button === 1 || e.shiftKey) ? 'pan' : 'orbit';
+      mode = ptr.size > 1 ? 'two' : (e.button === 2 || e.button === 1 || e.shiftKey) ? 'pan' : S.comment ? 'draw' : 'orbit';
       if (ptr.size === 2) { const [a, b] = [...ptr.values()]; pinch = Math.hypot(a[0] - b[0], a[1] - b[1]); }
     });
     canvas.addEventListener('pointermove', (e) => {
@@ -164,7 +172,7 @@ export function gcodePreview() {
       }
       place();
     });
-    const up = (e) => { ptr.delete(e.pointerId); mode = ptr.size === 1 ? 'orbit' : null; };
+    const up = (e) => { ptr.delete(e.pointerId); mode = ptr.size === 1 ? (S.comment ? 'draw' : 'orbit') : null; };
     canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
     canvas.addEventListener('wheel', (e) => { e.preventDefault(); zoom(Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.0012))); place(); }, { passive: false });
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -202,11 +210,15 @@ export function gcodePreview() {
     for (const m of meshes) {
       const g = m.userData.g, ls = g.layerStart, s = ls[a], e = ls[b + 1];
       m.geometry.setDrawRange(s * 2, (e - s) * 2);
-      m.visible = e > s && !S.off.has(g.feature) && (g.feature !== TRAVEL || S.travel);
-      if (g.feature !== TRAVEL) m.material = mat(g.feature, markOf(g.object));
+      m.visible = e > s && !S.off.has(g.feature) && !S.hide.has(g.object) && (g.feature !== TRAVEL || S.travel);
+      if (g.feature !== TRAVEL) m.material = mat(g.feature, tintOf(g.object));
       const c = objC.get(g.object);
       m.position.set(off[0] + (c ? (c[0] - plateC[0]) * k : 0), off[1] + (c ? (c[1] - plateC[1]) * k : 0), 0);
     }
+    for (const b3 of byBtns) b3.setAttribute('aria-pressed', String(S.by === b3.dataset.by));
+    for (const c of objectList.querySelectorAll('input')) c.checked = !S.hide.has(+c.dataset.obj);
+    for (const sw of objectList.querySelectorAll('i')) sw.style.background = S.by === 'object' ? OBJ[+sw.dataset.i % OBJ.length] : '#9aa5b1';
+    showMarkers();
     node.dataset.marked = [...S.marked].sort((p, q) => p - q).join(',');
     for (const b2 of legend.children) b2.setAttribute('aria-pressed', String(!S.off.has(b2.dataset.f)));
     draw();
@@ -216,7 +228,7 @@ export function gcodePreview() {
   function mat(f, st = '') {
     const k = f + st;
     if (!mats.has(k)) {
-      const n = parseInt((st ? TINT[st] : color(f)).slice(1), 16); // raw sRGB: the shader writes straight to the canvas
+      const n = parseInt((st ? TINT[st] || OBJ[+st.slice(1)] : color(f)).slice(1), 16); // raw sRGB: the shader writes straight to the canvas
       mats.set(k, new T.ShaderMaterial({
         uniforms: { uC: { value: new T.Vector3(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255) }, uZ: { value: zmax }, uA: { value: f === TRAVEL ? 0.45 : 1 } },
         vertexShader: 'varying float vH; uniform float uZ; void main(){ vH = position.z / uZ; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
@@ -226,6 +238,7 @@ export function gcodePreview() {
     }
     return mats.get(k);
   }
+  const tintOf = (o) => markOf(o) || (S.by === 'object' && objIdx.has(o) ? 'o' + (objIdx.get(o) % OBJ.length) : '');
   const markOf = (o) => { const l = objLabel.get(o); return l == null ? '' : S.skipped.has(l) ? 'skipped' : S.marked.has(l) ? 'pick' : ''; };
 
   // The placed STL of each object (bed coordinates, like the G-code), as a translucent shaded mesh.
@@ -308,6 +321,123 @@ export function gcodePreview() {
     sync(); node.onPick?.([...S.marked]);
   }
 
+  // ---- Review: where a click or a drag lands. Bed mm are world coordinates (the G-code plus the job's shift).
+  function rayAt(e) {
+    const b = canvas.getBoundingClientRect();
+    ray.r ||= new T.Raycaster(); ray.v ||= new T.Vector2();
+    ray.v.set(((e.clientX - b.left) / b.width) * 2 - 1, -(((e.clientY - b.top) / b.height) * 2 - 1));
+    ray.r.setFromCamera(ray.v, camera);
+    return ray.r.ray;
+  }
+  function bedAt(e) {
+    const { origin: o, direction: d } = rayAt(e);
+    if (Math.abs(d.y) < 1e-6) return null;
+    const t = -o.y / d.y;
+    return t > 0 ? [o.x + t * d.x, -(o.z + t * d.z)] : null;
+  }
+  const near = (px, py, ax, ay, bx, by) => {  // closest point of the segment a-b to p
+    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy, u = l2 ? Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+    return [ax + u * dx, ay + u * dy];
+  };
+  // The top-most visible toolpath under the pointer: each visible layer, from the top, is a plane the ray crosses; the first
+  // layer with a segment within about 10 px of the crossing wins.
+  function toolpathAt(e) {
+    const { origin: o, direction: d } = rayAt(e);
+    if (Math.abs(d.y) < 1e-6) return null;
+    const tol = (10 * 2 * view.r * Math.tan(camera.fov * Math.PI / 360)) / canvas.clientHeight;
+    for (let li = S.to; li >= S.from; li--) {
+      const t = (R.layers[li] - o.y) / d.y;
+      if (t <= 0) continue;
+      const wx = o.x + t * d.x, wy = -(o.z + t * d.z), raw = R.layerIndex[li];
+      let best = null, bd = tol;
+      for (const m of meshes) {
+        if (!m.visible) continue;
+        const g = m.userData.g, pos = g.positions, sx = m.position.x, sy = m.position.y;
+        for (let sg = g.layerStart[raw]; sg < g.layerStart[raw + 1]; sg++) {
+          const i = sg * 6, q = near(wx, wy, pos[i] + sx, pos[i + 1] + sy, pos[i + 3] + sx, pos[i + 4] + sy), dd = Math.hypot(q[0] - wx, q[1] - wy);
+          if (dd < bd) { bd = dd; best = { layer: li + 1, z: R.layers[li], x: q[0] - (sx - off[0]), y: q[1] - (sy - off[1]), feature: g.feature, objectId: g.object }; }
+        }
+      }
+      if (best) { best.object = objIdx.has(best.objectId) ? 'Object ' + (objIdx.get(best.objectId) + 1) : null; return best; }
+    }
+    return null;
+  }
+  const loop = (pts, colour, z = 0.1) => new T.LineLoop(new T.BufferGeometry().setFromPoints(pts.map((p) => new T.Vector3(p[0], p[1], z))), new T.LineBasicMaterial({ color: colour, depthTest: false }));
+  const box4 = (r) => [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]];
+  function drawBand(a, b) {
+    if (band) { world.remove(band); band.geometry.dispose(); band = null; }
+    if (a && b) { band = loop(box4([Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])]), 0xffffff); band.renderOrder = 5; world.add(band); }
+    draw();
+  }
+  function commentInput() {
+    let cd = null;
+    canvas.addEventListener('pointerdown', (e) => {
+      if (!S.comment || e.button || e.shiftKey) return;
+      if (cd && cd.id !== e.pointerId) { cd = null; drawBand(); return; }  // a second finger: pan or pinch, not a comment
+      cd = { id: e.pointerId, x: e.clientX, y: e.clientY, a: bedAt(e), moved: false };
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!cd || cd.id !== e.pointerId || !cd.a) return;
+      if (!cd.moved && Math.hypot(e.clientX - cd.x, e.clientY - cd.y) > 8) cd.moved = true;
+      if (cd.moved) drawBand(cd.a, bedAt(e));
+    });
+    canvas.addEventListener('pointerup', (e) => {
+      if (!cd || cd.id !== e.pointerId) return;
+      const c = cd; cd = null; drawBand();
+      if (!S.comment) return;
+      if (c.moved) {
+        const b2 = bedAt(e);
+        if (!c.a || !b2) return;
+        const r = [Math.min(c.a[0], b2[0]), Math.min(c.a[1], b2[1]), Math.max(c.a[0], b2[0]), Math.max(c.a[1], b2[1])].map((v) => Math.round(v * 10) / 10);
+        node.onComment?.({ kind: 'area', layer: S.to + 1, z: R.layers[S.to], x: (r[0] + r[2]) / 2, y: (r[1] + r[3]) / 2, rect: r });
+      } else {
+        const hit = toolpathAt(e);
+        node.onComment?.(hit ? { kind: 'point', ...hit, rect: null } : { kind: 'miss' });
+      }
+    });
+    canvas.addEventListener('pointercancel', () => { cd = null; drawBand(); });
+  }
+
+  // Comment markers: a pin (an HTML button over the canvas) for each comment inside the visible layers, and an outline on the bed for an area.
+  function layoutPins() {
+    if (!camera || !pins.children.length) return;
+    const b = canvas.getBoundingClientRect();
+    for (const p of pins.children) {
+      const c = M[+p.dataset.i];
+      if (!c || p.hidden) continue;
+      const v = new T.Vector3(c.x, c.z, -c.y).project(camera);
+      p.style.left = ((v.x + 1) / 2) * b.width + 'px'; p.style.top = ((1 - v.y) / 2) * b.height + 'px';
+      p.style.visibility = v.z < 1 ? '' : 'hidden';
+    }
+  }
+  function showMarkers() {
+    if (!T || !world) return;
+    const inRange = (c) => c.layer - 1 >= S.from && c.layer - 1 <= S.to;
+    [...pins.children].forEach((p, i) => { p.hidden = !inRange(M[i]); });
+    rects.forEach((r) => { r.line.visible = inRange(r.c); });
+    node.dataset.rects = String(rects.filter((r) => r.line.visible).length);
+    layoutPins(); draw();
+  }
+  // list: [{ id, n, x, y, z, layer, rect, active }] of the comments of the shown variant.
+  node.setMarkers = (list) => {
+    M = list;
+    pins.replaceChildren(...M.map((c, i) => h('button', { type: 'button', class: 'pin' + (c.active ? ' on' : ''), 'data-comment': c.id, 'data-i': i, 'aria-label': 'Comment ' + c.n, onclick: () => node.onMarker?.(c.id) }, h('span', null, c.n))));
+    if (!T || !world) return;
+    for (const r of rects) { world.remove(r.line); r.line.geometry.dispose(); r.line.material.dispose(); }
+    rects = M.filter((c) => c.rect).map((c) => { const line = loop(box4(c.rect), c.active ? 0xffffff : 0xffd166, 0.08); line.renderOrder = 4; world.add(line); return { c, line }; });
+    showMarkers();
+  };
+  node.setCommentMode = (on) => { S.comment = !!on; canvas.style.cursor = on ? 'crosshair' : ''; if (!on) drawBand(); };
+  // Jump to a comment: its layer becomes the top layer and the camera looks at its place.
+  node.focusOn = (c) => {
+    if (!R) return;
+    const i = Math.min(Math.max(c.layer - 1, 0), R.layers.length - 1);
+    S.to = i; if (S.one || S.from > i) S.from = i;
+    Object.assign(view, { tx: c.x, ty: c.z, tz: -c.y });
+    place(); sync();
+  };
+  node.topLayer = () => (R ? S.to + 1 : 0);
+
   async function build(res, t0) {
     R = res; zmax = Math.max(R.bbox[5], 1); T = await loadThree();
     if (gone) return;
@@ -344,6 +474,7 @@ export function gcodePreview() {
       m.frustumCulled = false; m.userData.g = g; m.renderOrder = g.feature === TRAVEL ? 2 : 1;
       world.add(m); meshes.push(m);
     }
+    R.objects.forEach((o, i) => objIdx.set(o.id, i));
     for (const o of R.objects) { objC.set(o.id, [(o.box[0] + o.box[2]) / 2, (o.box[1] + o.box[3]) / 2]); objLabel.set(o.id, o.label); }
     if (P && (left.length || own)) addPlacement(plate, left);
     if (P) node.dataset.shift = canvas.dataset.shift = off.join(',');
@@ -360,6 +491,12 @@ export function gcodePreview() {
     legend.replaceChildren(...used.map((f) => h('button', { type: 'button', class: 'key', 'data-f': f, 'aria-pressed': 'true',
       onclick: () => { S.off.has(f) ? S.off.delete(f) : S.off.add(f); sync(); } }, h('i', { style: `background:${color(f)}` }), f)));
     explode.disabled = R.objects.length < 2;
+    if (opts.review) {
+      objectList.replaceChildren(...R.objects.map((o, i) => h('label', { class: 'check-inline' },
+        h('input', { type: 'checkbox', checked: true, 'data-obj': o.id, onchange: (ev) => { ev.target.checked ? S.hide.delete(o.id) : S.hide.add(o.id); sync(); } }),
+        h('i', { 'data-i': i }), 'Object ' + (i + 1))));
+      commentInput();
+    }
     if (solidData) addModel();
     controls();
     let down = null;
@@ -372,6 +509,7 @@ export function gcodePreview() {
     ro = new ResizeObserver(() => { if (!node.isConnected) dispose(); else resize(); });
     ro.observe(viewport);
     place(); sync();
+    node.setMarkers(M);
     renderer.render(scene, camera); renderer.getContext().finish();
     node.dataset.segments = R.segments; node.dataset.objects = R.objects.length; node.dataset.ready = '1';
     node.dataset.buildMs = Math.round(performance.now() - t0 - Number(node.dataset.parseMs));

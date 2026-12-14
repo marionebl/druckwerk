@@ -3,6 +3,7 @@
 import { api } from '../api.js';
 import { h, clear, icon, btn, pill, empty, field, clock, dateTime, durSec, money, toDate, fail, loading, thumb, attempt, staleNote } from '../util.js';
 import * as D from './detail.js';
+import { reviewSummary } from './review.js';
 import { gcodePreview } from './preview.js';
 
 const STATUS = { finished: ['Finished', 'ok'], failed: ['Failed', 'err'], cancelled: ['Cancelled', ''], stopped: ['Stopped early', 'err'], running: ['Printing', 'ok'] };
@@ -167,7 +168,7 @@ async function detailView(ctx, root, id) {
       ['Error', (t.error || job?.error) && h('span', { style: 'color:var(--err)' }, t.error || job.error)]]),
     // With a model image on top, the camera's last frame gets its own card; without one it is the top image.
     blocks: [(job?.plate_png || t.cover_url) && t.frame_url ? D.card('Last camera frame', thumb(t.frame_url, 'frame-img')) : null,
-      ...D.settingsCards(job), settings, D.card('Spools used', used), pv.box],
+      reviewSummary(job), ...D.settingsCards(job), settings, D.card('Spools used', used), pv.box],
     actions: [
       same, get,
       source && btn('Reslice', () => D.reslice(ctx, job, source)),
