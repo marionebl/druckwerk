@@ -1527,6 +1527,9 @@ class App:
         api = self.access.bind(self.queue, c)
         if b.get("kind") != "dry" and (b.get("variants") is not None or b.get("review") is True):
             return self.queue_review(api, b)
+        if isinstance(f, str) and f == os.path.basename(f) and not os.path.isfile(os.path.join(self.share, f)) \
+                and os.path.isfile(os.path.join(self.media_dir, f)):
+            f = os.path.join(self.media_dir, f)  # a name from the file list (uploads land in the media folder)
         if b.get("kind") == "dry" or not (isinstance(f, str) and f.startswith("/")):
             return self.queue_routes_add(api, b)
         return self.queue_sliced(api, self.resolve_media(f), b)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.65.1 (unreleased)
+
+- A file name from the file list (the media folder) is copied into the queue folder when it is queued. Before, the job had no file and its start failed with "File not found".
+
 ## 3.65.0 (unreleased)
 
 - Plate review: variants, comments, approve a variant or request changes. A job can carry up to 3 sliced variants (Good, Better, Best); it waits for approval, the person comments on a layer and a spot in the 3D view, then approves one variant (the other files are removed) or requests changes with a note.
