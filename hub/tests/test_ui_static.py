@@ -5,7 +5,7 @@ from hubfakes import ADMIN
 def test_index_and_assets_load_without_identity(hub):
     st, body = hub.req("GET", "/")
     assert st == 200 and b"<title>Druckwerk</title>" in body and b'src="app.js"' in body
-    for path in ("/index.html", "/style.css", "/app.js", "/api.js", "/util.js", "/views/queue.js", "/views/setup.js", "/feedback.js", "/views/preview.js", "/views/gcodeparse.js", "/views/gcodeworker.js", "/vendor/three.module.min.js", "/vendor/mpegts.js", "/vendor/snapdom.mjs"):
+    for path in ("/index.html", "/style.css", "/app.js", "/api.js", "/util.js", "/views/queue.js", "/views/setup.js", "/feedback.js", "/views/preview.js", "/views/review.js", "/views/gcodeparse.js", "/views/gcodeworker.js", "/vendor/three.module.min.js", "/vendor/mpegts.js", "/vendor/snapdom.mjs"):
         assert hub.req("GET", path)[0] == 200, path
 
 

@@ -1378,7 +1378,7 @@ def check_phone_layout(page, base, ident, go):
                ("#/queue", ".job"), ("#/history", ".tl-card"),
                ("#/new", ".drop"), ("#/filament", ".spool"), ("#/filament/5005", ".detail-img")]
     if ident == "admin":
-        screens += [("#/access", "table"), ("#/setup", ".wizard .card"), ("#/queue/a00000000006", ".detail-img"), ("#/history/1", ".detail-img")]
+        screens += [("#/access", "table"), ("#/setup", ".wizard .card"), ("#/queue/a00000000006", ".detail-img"), ("#/history/1", ".detail-img"), ("#/queue/a00000000008", "[data-review] .preview3d[data-ready='1']")]
     stub_engine(page)
     found = []
     for w in (375, 390):
@@ -1568,10 +1568,189 @@ def check_plate_detect(page, base, ident, go):
     page.evaluate("p => fetch('api/printers/%s/plate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ plate: p }) })" % H2S, "High Temp Plate")
 
 
+REVIEW = "a00000000008"
+SHIFT = """() => { window.__h = []; const q = (s) => document.querySelector(s);
+  const tick = () => { const c = q('[data-review]'), v = q('[data-review] .review-view');
+    if (c && v) window.__h.push([Math.round(c.getBoundingClientRect().height * 10) / 10, Math.round(v.getBoundingClientRect().height * 10) / 10]);
+    window.__raf = requestAnimationFrame(tick); };
+  tick(); }"""
+
+
+def check_plate_review(page, base, ident, go):
+    """Plate review on the job page: variants, comments (point and area) with markers, a jump, and the decision.
+    The card and the preview keep their height while a variant loads."""
+    if ident == "admin-new":
+        return
+    admin = ident == "admin"
+    page.evaluate("fetch('api/_mock/review/reset')")
+    go("#/queue", ".job")
+    row = page.locator(".job", has_text="Drawer divider plate")
+    assert "Needs review" in row.text_content(), row.text_content()
+    row.locator("a").click()
+    page.wait_for_selector("[data-review]", timeout=8000)
+    page.wait_for_selector('.preview3d[data-ready="1"]', timeout=20000)
+    asked = []
+    page.on("request", lambda r: f"/queue/{REVIEW}/gcode" in r.url and asked.append(r.url))
+    note = lambda: page.locator(".preview3d small[aria-live]").inner_text()
+    chips = page.locator("[data-review] .chip[data-variant]")
+    assert chips.count() == 3, chips.count()
+    assert chips.nth(0).locator("[data-compare]").inner_text() == "0.24 mm · 1 h 45 min · 73.7 g", chips.nth(0).inner_text()
+    assert page.locator(".chip[data-variant=better]").get_attribute("aria-pressed") == "true", "the default variant shows first"
+    assert note().startswith("Layers 1 to 60 of 60"), note()
+    # a variant loads: nothing moves while the request is slow and the preview is rebuilt
+    page.evaluate("fetch('api/_mock/slow?path=/gcode&s=1')")
+    page.evaluate(SHIFT)
+    page.locator(".chip[data-variant=good]").click()
+    page.wait_for_function("document.querySelector('.preview3d small[aria-live]')?.textContent.startsWith('Layers 1 to 50 of 50')", timeout=20000)
+    page.wait_for_timeout(300)
+    seen = page.evaluate("cancelAnimationFrame(window.__raf), window.__h")
+    page.evaluate("fetch('api/_mock/slow')")
+    assert len(seen) > 20 and all(max(x[i] for x in seen) - min(x[i] for x in seen) < 0.5 for i in (0, 1)), "the card or the preview changed height while a variant loaded: %s" % sorted({tuple(x) for x in seen})
+    assert any("variant=good" in u for u in asked), asked
+    page.locator(".chip[data-variant=better]").click()
+    page.wait_for_function("document.querySelector('.preview3d small[aria-live]')?.textContent.startsWith('Layers 1 to 60 of 60')", timeout=20000)
+    n = len(asked)
+    page.locator(".chip[data-variant=good]").click()  # a variant seen before comes from the cache
+    page.wait_for_function("document.querySelector('.preview3d small[aria-live]')?.textContent.startsWith('Layers 1 to 50 of 50')", timeout=20000)
+    assert len(asked) == n, "a loaded variant was requested again: %s" % asked[n:]
+    page.locator(".chip[data-variant=better]").click()
+    page.wait_for_function("document.querySelector('.preview3d small[aria-live]')?.textContent.startsWith('Layers 1 to 60 of 60')", timeout=20000)
+    page.wait_for_selector('.preview3d[data-ready="1"]')
+    assert page.locator(".pin[data-comment=c0ffee01]").count() == 1, "the seeded point comment has a marker on its variant"
+    assert page.locator(".pin[data-comment=c0ffee02]").count() == 0, "a comment of another variant has no marker here"
+
+    # colour by object, and hide one object
+    page.get_by_role("button", name="Object", exact=True).click()
+    assert page.locator(".preview3d .objects input[type=checkbox]").count() == 2
+    page.locator(".preview3d").scroll_into_view_if_needed()
+    before = page.evaluate(PIXELS)
+    page.locator(".preview3d .objects label").nth(0).locator("input").uncheck()
+    page.wait_for_timeout(300)
+    assert page.evaluate(PIXELS)["sum"] != before["sum"], "hiding an object changes nothing"
+    page.locator(".preview3d .objects label").nth(0).locator("input").check()
+    page.get_by_role("button", name="Feature", exact=True).click()
+
+    # point comment: comment mode, click a toolpath
+    mode = page.locator("[data-act=comment-mode]")
+    page.locator("canvas.view3d").scroll_into_view_if_needed()
+    mode.click()
+    assert mode.get_attribute("aria-pressed") == "true"
+    phone = page.viewport_size["width"] < 500
+    # the canvas may be taller than the screen: put it in the middle so no bar covers the objects
+    screen = lambda label: page.evaluate("l => { document.querySelector('canvas.view3d').scrollIntoView({ block: 'center' }); return document.querySelector('.preview3d').screenOf(l); }", label)
+    at = screen(2)
+    if phone:
+        page.touchscreen.tap(at["x"], at["y"])
+    else:
+        page.mouse.click(at["x"], at["y"])
+    page.wait_for_selector("[data-composer]", timeout=3000)
+    label = page.locator("[data-composer-label]").inner_text()
+    assert re.fullmatch(r"Better, layer \d+, Object 2, .+", label), label
+    area0 = page.locator("[data-composer] textarea").evaluate("e => getComputedStyle(e).fontSize")
+    if phone:
+        assert area0 == "16px", area0
+    page.locator("[data-composer] textarea").fill("Seam is visible here")
+    with page.expect_request(lambda r: r.method == "POST" and r.url.endswith(f"/queue/{REVIEW}/comments")) as rq:
+        page.locator("[data-act=comment-save]").click()
+    body = rq.value.post_data_json
+    assert body["variant"] == "better" and body["text"] == "Seam is visible here" and body["rect"] is None and body["layer"] >= 1 and body["object"] == "Object 2", body
+    assert body["label"] == label, (body["label"], label)
+    page.wait_for_selector("[data-composer]", state="detached")
+    mine = page.locator("[data-comments] li", has_text="Seam is visible here")
+    mine.wait_for()
+    assert label in mine.inner_text()
+    cid = mine.get_attribute("data-comment")
+    page.wait_for_selector(f".pin[data-comment='{cid}']", timeout=3000)
+
+    # area comment: drag a rectangle on the bed
+    assert mode.get_attribute("aria-pressed") == "true", "comment mode stays on"
+    a = screen(1)
+    u = min(40, page.locator("canvas.view3d").bounding_box()["width"] / 10)  # empty bed beside the first object
+    x0, y0, x1, y1 = a["x"] + u, a["y"] + u * 0.8, a["x"] + u * 3, a["y"] + u * 2
+    def drag(xa, ya, xb, yb):  # a finger needs touch events; the mouse needs none
+        if phone:
+            cdp = page.context.new_cdp_session(page)
+            pt = lambda x, y: [{"x": x, "y": y, "id": 1}]
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": pt(xa, ya)})
+            for i in range(1, 7):
+                cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": pt(xa + (xb - xa) * i / 6, ya + (yb - ya) * i / 6)})
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        else:
+            page.mouse.move(xa, ya); page.mouse.down(); page.mouse.move(xb, yb, steps=6); page.mouse.up()
+    drag(x0, y0, x1, y1)
+    page.wait_for_selector("[data-composer]", timeout=3000)
+    assert "area" in page.locator("[data-composer-label]").inner_text().lower(), page.locator("[data-composer-label]").inner_text()
+    page.locator("[data-composer] textarea").fill("Check the whole corner")
+    with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/comments")) as rq:
+        page.locator("[data-act=comment-save]").click()
+    body = rq.value.post_data_json
+    r = body["rect"]
+    assert r and r[0] < r[2] and r[1] < r[3] and r[0] <= body["x"] <= r[2] and r[1] <= body["y"] <= r[3], body
+    area = page.locator("[data-comments] li", has_text="Check the whole corner")
+    area.wait_for()
+    page.wait_for_selector(f".pin[data-comment='{area.get_attribute('data-comment')}']", timeout=3000)
+    assert page.locator(".preview3d").get_attribute("data-rects") == "1", page.locator(".preview3d").get_attribute("data-rects")
+    # a cancelled composer leaves nothing behind
+    a = screen(1)
+    drag(a["x"] - u * 3, a["y"] + u, a["x"] - u, a["y"] + u * 2)
+    page.wait_for_selector("[data-composer]")
+    page.locator("[data-act=comment-cancel]").click()
+    page.wait_for_selector("[data-composer]", state="detached")
+    mode.click()
+    assert mode.get_attribute("aria-pressed") == "false"
+
+    # a click on a comment jumps to its variant, layer and place
+    page.locator("[data-comments] li", has_text="Is this corner too thin?").locator("[data-act=comment-jump]").click()
+    page.wait_for_function("document.querySelector('.preview3d small[aria-live]')?.textContent.startsWith('Layers 1 to 40 of 100')", timeout=20000)
+    assert any("variant=best" in u for u in asked), asked
+    assert page.locator(".chip[data-variant=best]").get_attribute("aria-pressed") == "true"
+    assert page.locator(".pin[data-comment=c0ffee02]").count() == 1
+    page.locator("[data-comments] li", has_text="The first wall looks rough").locator("[data-act=comment-jump]").click()
+    page.wait_for_function("document.querySelector('.preview3d small[aria-live]')?.textContent.startsWith('Layers 1 to 12 of 60')", timeout=20000)
+    assert page.locator(".chip[data-variant=better]").get_attribute("aria-pressed") == "true"
+
+    # delete: the author may; a pin goes with it
+    mine.locator("[data-act=comment-delete]").click()
+    page.wait_for_selector("[data-comments] li:has-text('Seam is visible here')", state="detached")
+    if not admin:
+        assert page.locator("[data-comments] li", has_text="The first wall looks rough").locator("[data-act=comment-delete]").count() == 0, "a user cannot delete an admin's comment"
+        assert page.locator("[data-act=approve]").count() == 0 and page.locator("[data-act=request-changes]").count() == 0, "only admins decide"
+        return
+
+    # decision: approve the chosen variant
+    page.locator(".chip[data-variant=best]").click()
+    btn = page.locator("[data-act=approve]")
+    assert btn.inner_text() == "Approve Best", btn.inner_text()
+    with page.expect_request(lambda r: r.method == "POST" and r.url.endswith(f"/queue/{REVIEW}/approve")) as rq:
+        btn.click()
+    assert rq.value.post_data_json == {"variant": "best"}, rq.value.post_data
+    page.wait_for_selector("[data-review-decision]:has-text('Approved Best')", timeout=5000)
+    # request changes with a note, on a fresh review
+    page.evaluate("fetch('api/_mock/review/reset')")
+    fresh(page, f"{base}/?as={ident}#/queue/{REVIEW}")
+    page.wait_for_selector('.preview3d[data-ready="1"]', timeout=20000)
+    page.locator("[data-act=request-changes]").click()
+    page.locator("[data-note]").fill("Thinner walls please")
+    with page.expect_request(lambda r: r.method == "POST" and r.url.endswith(f"/queue/{REVIEW}/reject")) as rq:
+        page.locator("[data-act=changes-send]").click()
+    assert rq.value.post_data_json == {"note": "Thinner walls please"}, rq.value.post_data
+    # the decided job is read-only and stays readable
+    page.wait_for_selector("[data-review-decision]:has-text('Changes requested')", timeout=5000)
+    assert "Thinner walls please" in page.locator("[data-review-decision]").inner_text()
+    assert not page.locator("[data-act=comment-mode]").is_visible() and page.locator("[data-act=comment-delete]").count() == 0 and page.locator("[data-act=approve]").count() == 0
+    assert page.locator("[data-comments] li").count() >= 2, "the comments stay readable"
+    assert page.evaluate(f"fetch('api/queue/{REVIEW}').then(r => r.json())")["review"]["decision"]["state"] == "changes_requested"
+    go(f"#/history/job-{REVIEW}", "[data-review-summary]")  # the history page of the decided job
+    assert "Changes requested" in page.locator("[data-review-summary]").inner_text() and "Thinner walls please" in page.locator("[data-review-summary]").inner_text()
+    assert page.locator("[data-review-summary] li[data-comment]").count() >= 2
+    page.evaluate("fetch('api/_mock/review/reset')")
+    print("plate review: variants, cache, object colours, point and area comments, jump, approve, request changes")
+
+
 P9 = {"double": check_double_submit, "usercache": check_user_switch, "leave": check_engine_leave, "fresh": check_fresh_keeps_plate,
       "restart": check_restart_reloads, "offlinetext": check_offline_text, "upload": check_upload_retry, "variant": check_variant_preview,
       "cover": check_cover_same_origin, "stalekey": check_stale_keyboard, "dryfocus": check_dry_focus, "route": check_route_table,
-      "histtimer": check_history_timer, "evict": check_cache_eviction, "stl": check_stl_trailing, "gl": check_paint_contexts, "phone": check_phone_layout, "platematch": check_plate_match, "platedetect": check_plate_detect}
+      "histtimer": check_history_timer, "evict": check_cache_eviction, "stl": check_stl_trailing, "gl": check_paint_contexts, "phone": check_phone_layout, "platereview": check_plate_review, "platematch": check_plate_match, "platedetect": check_plate_detect}
 
 
 def walk(page, ident, base, shot, inject):
@@ -1796,7 +1975,7 @@ def main():
         os.makedirs(a.shots, exist_ok=True)
     try:
         with sync_playwright() as p:
-            br = p.chromium.launch(args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"])  # software WebGL for the 3D preview
+            br = p.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH") or None, args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"])  # software WebGL for the 3D preview
             for ident in a.idents.split(","):
                 for sz, (w, h) in SIZES.items():
                     ctx = br.new_context(viewport={"width": w, "height": h}, device_scale_factor=a.scale, is_mobile=w < 500, has_touch=w < 500)

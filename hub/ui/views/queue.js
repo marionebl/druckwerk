@@ -4,6 +4,7 @@ import { api } from '../api.js';
 import { h, clear, icon, btn, pill, empty, field, attempt, dateTime, money, loading, durSec, toast, staleNote } from '../util.js';
 import * as D from './detail.js';
 import { stepsView } from './progress.js';
+import { reviewCard } from './review.js';
 import { WAITING, stateOf, jobRow, clearRow, startCard, confirmCancel, cancelledText } from './jobrow.js';
 
 export async function mount(ctx, root, parts = []) {
@@ -58,7 +59,7 @@ async function detailView(ctx, root, id) {
   const box = h('div');
   root.append(D.back('#/queue', 'Queue'), h('div', { class: 'stale-host' }, staleNote(), box));
   box.append(loading());
-  let job = null, start = null, names = {}, models = {}, printers = [], spools = [], sig = '', dirty = false, source = null, sourceFor = null;
+  let job = null, review = null, start = null, names = {}, models = {}, printers = [], spools = [], sig = '', dirty = false, source = null, sourceFor = null;
   const label = (target) => (target === 'any' ? 'Any compatible printer' : names[target] || target);
   const isAdminFor = (j) => ctx.me.is_admin || (j.target === 'any' ? ctx.managesAny() : ctx.canManage(j.printer || j.target));
 
@@ -80,6 +81,13 @@ async function detailView(ctx, root, id) {
       wantLoad && h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' }, pick, lNote,
         btn('Ask owner to load', ask(() => api.askLoad(pick.value, j.target, lNote.value.trim(), j.id), 'Request sent'), 'sm', { id: 'req-load' })),
       reqs.length > 0 && h('small', { class: 'muted' }, 'The job starts when the change has happened, or when the request is cancelled.')));
+  }
+
+  // One Review card per job page: it keeps its 3D view and an open composer when the page redraws.
+  function reviewOf(j, admin, own) {
+    if (!review || review.id !== j.id) review = { id: j.id, ...reviewCard(ctx, j, { admin, own, refresh: load }) };
+    review.update(j);
+    return review.node;
   }
 
   function draw() {
@@ -115,15 +123,16 @@ async function detailView(ctx, root, id) {
         ['Cost', j.cost != null ? money(j.cost) : null], ['File', j.source || j.file],
         ['Error', j.error && h('span', { style: 'color:var(--err)' }, j.error)]]),
       blocks: [
+        j.review && reviewOf(j, admin, own),  // the decision is the point of this page: first
         startCard(j, { ctx, printers, refresh: () => load(true) }),
         editable ? D.card('Change this job', h('div', { class: 'form' }, field('Name', name), admin && field('Target printer', target)), opts.node, h('div', null, save)) : optCard,
         waiting && j.kind !== 'dry' && changesCard(j, admin, own),
         start && D.card('Starting the print', stepsView(start)),
-        sliceCard, D.previewCard(j.kind !== 'dry' && j.file && j.id, j.placement)],
+        sliceCard, j.review ? null : D.previewCard(j.kind !== 'dry' && j.file && j.id, j.placement)],
       actions: [
         source && btn('Reslice', () => D.reslice(ctx, j, source), 'primary'),
-        j.state === 'pending_approval' && admin && btn('Approve', act('approve', 'Approved'), 'primary'),
-        j.state === 'pending_approval' && admin && btn('Reject', act('reject', 'Rejected'), 'danger'),
+        j.state === 'pending_approval' && admin && !j.review && btn('Approve', act('approve', 'Approved'), 'primary'),
+        j.state === 'pending_approval' && admin && !j.review && btn('Reject', act('reject', 'Rejected'), 'danger'),
         ['queued', 'pending_approval', 'sending', 'starting', 'printing'].includes(j.state) && (admin || own) && btn('Cancel job', async () => { if (await confirmCancel(j)) await act('cancel', cancelledText(j))(); }, 'danger'),
         ['failed', 'cancelled'].includes(j.state) && admin && j.kind !== 'dry' && btn('Retry', act('retry', 'Requeued')),
       ],
@@ -136,7 +145,7 @@ async function detailView(ctx, root, id) {
       names = Object.fromEntries(ps.map((p) => [p.serial, p.name]));
       models = Object.fromEntries(ps.map((p) => [p.serial, p.model]));
       printers = ps;
-      const found = [...q.jobs, ...q.history].find((j) => j.id === id);
+      const found = [...q.jobs, ...q.history].find((j) => j.id === id) || await api.queueOne(id).catch(() => null);
       if (!found) return clear(box, empty('This job is not in the queue (any more). Finished prints are under History.'));
       start = ps.find((p) => p.start && p.start_job === id)?.start || null;
       if (WAITING.includes(found.state) && found.kind !== 'dry' && !spools.length) spools = await api.spools().catch(() => []);  // the spools to ask for
