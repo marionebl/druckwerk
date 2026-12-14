@@ -495,7 +495,7 @@ def check_history_download(page, base, ident):
         fresh(page, f"{base}/?as={ident}#/history/{id_}")
         page.wait_for_function("() => /Slicing settings|No slicing settings|Saved when|Read from/.test(document.querySelector('.detail')?.textContent || '')", timeout=8000)
         page.wait_for_timeout(300)
-        return page.locator(".detail a[download]")
+        return page.locator(".detail a[download]:not([data-source-model])")
     a = open_item(TASK_CLIPS)
     assert a.count() == 1 and "Download model" in a.text_content() and a.get_attribute("download") == "cable_clip_set.stl", "a print with its model offers the model"
     assert page.evaluate("async h => (await fetch(h)).status", a.get_attribute("href")) == 200, "the link downloads"
