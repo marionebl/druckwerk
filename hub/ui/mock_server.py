@@ -121,7 +121,7 @@ def job(id_, file, target, owner, state, model="", **kw):
 
 JOBS = [
     job("a00000000001", "gridfinity_bin_4x2.gcode.3mf", H2S, "u-alex", "printing", printer=H2S, started_at=NOW() - 3500, grams=38.2, cost=0.84),
-    job("a00000000002", "cable_clip_set.gcode.3mf", H2S, "u-lena", "queued", grams=12.5, cost=0.31),
+    job("a00000000002", "cable_clip_set.gcode.3mf", H2S, "u-lena", "queued", grams=12.5, cost=0.31, source_model="cable_clip_set_ab12cd.stl"),
     job("a00000000003", "phone_stand_v3.gcode.3mf", H2S, "u-jonas", "queued", grams=55.0, cost=1.20),
     job("a00000000004", "bracket_shelf_left.gcode.3mf", "any", "u-jonas", "queued", model="P1S", grams=71.4, cost=1.62),
     job("a00000000005", "toy_dragon_articulated.gcode.3mf", P1S, "u-lena", "pending_approval", grams=96.0, cost=2.10),
@@ -246,7 +246,8 @@ HISTORY = [
     job("b00000000004", "wall_hook_test.gcode.3mf", H2S, "u-lena", "failed", age=5, finished_at=NOW() - 3600 * 4.5,
         error="The printer is busy; the job was not sent."),
     job("b00000000005", "cable_clip_set.gcode.3mf", H2S, "u-lena", "done", printer=H2S, grams=12.5, cost=0.31, age=4, finished_at=NOW() - 3600 * 2.8,
-        started_at=NOW() - 3.5 * 3600, print_seconds=2520, spools_used=[{"spool_id": "5000", "grams": 12.5}]),
+        started_at=NOW() - 3.5 * 3600, print_seconds=2520, spools_used=[{"spool_id": "5000", "grams": 12.5}],
+        source_model="cable_clip_set_ab12cd.stl"),
 ]
 HISTORY[4]["placement"] = placement("ready", 40.0, 25.0, [PART_A])  # frozen at its start
 HISTORY[0].update(name="Benchy for the shelf", started_at=NOW() - 28 * 3600, print_seconds=3660, spools_used=[{"spool_id": "5000", "grams": 14.0}, {"spool_id": "5001", "grams": 0.4}],
@@ -355,7 +356,7 @@ def settings_out(item):
             "all": SETTINGS_ALL}
 
 
-JOB_FIELDS = ("review", "placement", "id", "name", "state", "error", "file", "source", "target", "model", "filaments", "options", "spools_used", "grams", "print_seconds",
+JOB_FIELDS = ("review", "placement", "id", "name", "state", "error", "file", "source", "source_model", "target", "model", "filaments", "options", "spools_used", "grams", "print_seconds",
               "cost", "plate_png", "slice_job", "slice", "owner_user_id", "owner_name", "created_at", "started_at", "finished_at")
 
 
@@ -1014,6 +1015,11 @@ class H(BaseHTTPRequestHandler):
                 raise Err(404, "no such variant")
             MOCK_GCODE_ASKED.append(v)
             return (200, gcode(REVIEW_HEIGHT.get(v, 0.2)).encode(), "text/plain")
+        r = re.fullmatch(r"api/queue/([0-9a-f]{12})/source", path)
+        if r and m == "GET":
+            if not (find_any(r.group(1)) or {}).get("source_model"):
+                raise Err(404, "this job has no source model")
+            return (200, b"solid mock\nendsolid mock\n", "application/octet-stream")
         r = re.fullmatch(r"api/queue/([0-9a-f]{12})", path)
         if r and m == "GET":  # a review job stays readable after it left the queue
             jb = find_any(r.group(1))

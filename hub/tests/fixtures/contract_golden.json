@@ -8,6 +8,7 @@
         "name",
         "options",
         "review",
+        "source_model",
         "target",
         "variants"
       ],
@@ -154,7 +155,8 @@
         "name": {},
         "variants": {},
         "default": {},
-        "review": {}
+        "review": {},
+        "source_model": {}
       },
       "response": "optional"
     },

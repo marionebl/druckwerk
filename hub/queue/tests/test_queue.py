@@ -205,3 +205,18 @@ def test_a_failed_turn_on_after_a_sent_file_is_logged_and_the_job_still_starts(m
     job = make.start("S1", plate_clear=True)
     assert job["state"] == "starting" and job["error"] is None
     assert len([r for r in caplog.records if "automation.snap" in r.getMessage()]) == 1
+
+
+def test_a_job_keeps_its_source_model_through_cancel_and_retry(make):
+    job = make.add(F, target="S1", source_model="box_ab12cd.stl")
+    assert job["source_model"] == "box_ab12cd.stl"
+    make.cancel(job["id"])
+    assert make.history[-1]["source_model"] == "box_ab12cd.stl"
+    assert make.retry(job["id"])["source_model"] == "box_ab12cd.stl"
+
+
+@pytest.mark.parametrize("name", ["notes.txt", "plate.gcode.3mf", "a/b.stl", "..stl", ".stl", 5])
+def test_a_bad_source_model_is_refused(make, name):
+    with pytest.raises(ValueError):
+        make.add(F, target="S1", source_model=name)
+    assert make.jobs == []

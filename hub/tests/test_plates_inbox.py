@@ -632,3 +632,49 @@ def test_a_signed_peer_plate_with_variants_is_refused(hub, gh, tmp_path):
     assert "variants" in box.last_error
     assert FakeGitHub.tree  # kept in the repo
 
+
+
+def test_a_model_in_the_folder_becomes_the_source_model_of_the_job(hub, gh, tmp_path):
+    push(tmp_path)
+    FakeGitHub.tree["plates/p1/cube.stl"] = b"solid cube\nendsolid cube\n"
+    box = inbox(hub, gh)
+    assert box.poll() == 1
+    job = hub.app.queue.jobs[0]
+    assert job["source_model"].startswith("cube_") and job["source_model"].endswith(".stl")
+    assert open(os.path.join(hub.s.SHARE, job["source_model"]), "rb").read() == b"solid cube\nendsolid cube\n"
+    assert FakeGitHub.tree == {} and box.last_error is None
+
+
+def test_job_json_source_picks_one_of_several_models(hub, gh, tmp_path):
+    push(tmp_path, meta={"source": "b.3mf"})
+    FakeGitHub.tree["plates/p1/a.stl"] = b"solid a\n"
+    FakeGitHub.tree["plates/p1/b.3mf"] = b"PK model b"
+    box = inbox(hub, gh)
+    assert box.poll() == 1
+    job = hub.app.queue.jobs[0]
+    assert job["source_model"].startswith("b_") and job["source_model"].endswith(".3mf")
+    assert open(os.path.join(hub.s.SHARE, job["source_model"]), "rb").read() == b"PK model b"
+
+
+def test_several_models_without_a_choice_take_none_and_leave_a_note(hub, gh, tmp_path):
+    push(tmp_path)
+    FakeGitHub.tree["plates/p1/a.stl"] = b"solid a\n"
+    FakeGitHub.tree["plates/p1/b.stl"] = b"solid b\n"
+    box = inbox(hub, gh)
+    assert box.poll() == 1  # the plate is not refused
+    assert not hub.app.queue.jobs[0].get("source_model")
+    assert "source" in box.last_error and "job.json" in box.last_error
+
+
+def test_a_review_folder_gives_its_one_source_model_to_the_review_job(hub, gh, tmp_path):
+    for v, (sec, g, lh) in [(v, FACTS[v]) for v in ("good", "better")]:
+        make_variant(tmp_path / ("in_%s.gcode.3mf" % v), sec, g, lh)
+        FakeGitHub.tree["plates/p1/in_%s.gcode.3mf" % v] = (tmp_path / ("in_%s.gcode.3mf" % v)).read_bytes()
+    FakeGitHub.tree["plates/p1/clip.stl"] = b"solid clip\n"
+    FakeGitHub.tree["plates/p1/job.json"] = json.dumps({
+        "review": True, "default": "better", "variants": {"good": "in_good.gcode.3mf", "better": "in_better.gcode.3mf"}}).encode()
+    box = inbox(hub, gh)
+    assert box.poll() == 1
+    job = hub.app.queue.jobs[0]
+    assert job["review"] and job["source_model"].startswith("clip_") and job["source_model"].endswith(".stl")
+    assert open(os.path.join(hub.s.SHARE, job["source_model"]), "rb").read() == b"solid clip\n"

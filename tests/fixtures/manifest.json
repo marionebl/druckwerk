@@ -286,6 +286,15 @@
             "text": {}
           }
         },
+        "source_model": {
+          "required": false,
+          "title": "Source model",
+          "description": "The .stl or .3mf the slice was made from: a name in the share or in the media file list, or an absolute path under /media or /share. It is kept with the job and its history, so the plate can be sliced again for another filament.",
+          "example": "benchy.stl",
+          "selector": {
+            "text": {}
+          }
+        },
         "review": {
           "required": false,
           "title": "Review",
@@ -806,7 +815,7 @@
       },
       {
         "name": "druckwerk_add_to_queue",
-        "description": "Add a job to the queue from a sliced .gcode.3mf name in the share. Does not start a print. With variants (or review) the person reviews the plate in the app first.",
+        "description": "Add a job to the queue from a sliced .gcode.3mf name in the share. Does not start a print. With variants (or review) the person reviews the plate in the app first. Always pass source_model, the .stl or .3mf it was sliced from.",
         "annotations": {
           "read_only": false,
           "destructive": false,
@@ -936,6 +945,10 @@
             "default": {
               "type": "string",
               "description": "Id of the variant shown first"
+            },
+            "source_model": {
+              "type": "string",
+              "description": "Source .stl or .3mf of the sliced file: share or file-list name, or a path under /media or /share"
             },
             "review": {
               "type": "boolean",
@@ -1270,5 +1283,5 @@
       }
     ]
   },
-  "revision": "c4ae20483ece"
+  "revision": "de8c3c623865"
 }

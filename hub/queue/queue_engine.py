@@ -36,6 +36,7 @@ OPTIONS = {"timelapse": False, "bed_leveling": True, "use_ams": True, "flow_cali
 TRI = ("bed_leveling", "flow_cali", "nozzle_offset_cali")
 BED_TYPES = ("auto", "cool_plate", "eng_plate", "hot_plate", "textured_plate", "supertack_plate", "3d_effect_plate")
 NAME_MAX = 80
+MODEL_EXT = (".stl", ".3mf", ".obj", ".step", ".stp")  # the models the slicer takes; a sliced .gcode.3mf is not one
 VARIANT_ID = re.compile(r"[a-z0-9_-]{1,20}")
 VARIANTS_MAX, COMMENT_MAX, NOTE_MAX = 3, 2000, 2000
 # Drying limits: the dryers of AMS 2 Pro (45 to 65) and AMS HT (45 to 85); the bridge checks the exact unit.
@@ -66,6 +67,11 @@ def _name(name, default):
     if not isinstance(name, str) or len(name.strip()) > NAME_MAX:
         raise ValueError("name must be text of at most %d characters" % NAME_MAX)
     return name.strip()
+
+
+def is_model_name(name):
+    return isinstance(name, str) and name.lower().endswith(MODEL_EXT) and not name.lower().endswith(".gcode.3mf") \
+        and "/" not in name and not name.startswith(".") and ".." not in name
 
 
 def _option(k, v):
@@ -241,7 +247,9 @@ class Queue:
 
     # -- jobs --
     def add(self, file, source="", target="any", model="", filaments=None, options=None,
-            owner_user_id=None, owner_name="", pending=False, name=None, review=None):
+            owner_user_id=None, owner_name="", pending=False, name=None, review=None, source_model=None):
+        if source_model is not None and not is_model_name(source_model):
+            raise ValueError("source_model must be the name of a .stl, .3mf, .obj, .step or .stp file")
         if not str(file or "").endswith(".gcode.3mf") or "/" in file or ".." in file:
             raise ValueError("file must be a .gcode.3mf name in the share")
         target = self._check_target(target, model)
@@ -263,6 +271,8 @@ class Queue:
                "created_at": self.clock()}
         if review:
             job["review"] = review
+        if source_model:
+            job["source_model"] = source_model  # key "source" is taken: the shown name of the sliced file
         with self.lock:
             self.jobs.append(job)
             self._save()

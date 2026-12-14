@@ -43,7 +43,7 @@ def make_routes(q, access=None, is_internal=lambda h: False, caller_of=None):
             return api.add_dry(b.get("target"), b.get("ams_id"), b.get("temp"), b.get("hours"), b.get("filament", ""),
                                name=b.get("name"))
         return api.add(b.get("file"), b.get("source", ""), b.get("target", "any"), b.get("model", ""),
-                       b.get("filaments"), b.get("options"), name=b.get("name"))
+                       b.get("filaments"), b.get("options"), name=b.get("name"), source_model=b.get("source_model"))
 
     def reorder(h, m, api):
         b = h.json()  # the body can be read only once

@@ -120,7 +120,7 @@ async function detailView(ctx, root, id) {
         ['Printer', label(j.printer || j.target)], ['Owner', j.owner_name && j.owner_name + (own ? ' (you)' : '')], ['Added', dateTime(j.created_at)],
         ['Started', j.started_at ? dateTime(j.started_at) : null], ['Finished', j.finished_at ? dateTime(j.finished_at) : null],
         ['Print time', secs ? durSec(secs) : null], ['Filament', j.grams != null ? Math.round(j.grams) + ' g' : null],
-        ['Cost', j.cost != null ? money(j.cost) : null], ['File', j.source || j.file],
+        ['Cost', j.cost != null ? money(j.cost) : null], ['File', j.source || j.file], ['Source model', D.sourceModel(j)],
         ['Error', j.error && h('span', { style: 'color:var(--err)' }, j.error)]]),
       blocks: [
         j.review && reviewOf(j, admin, own),  // the decision is the point of this page: first
