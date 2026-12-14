@@ -113,6 +113,14 @@ def test_approval_needed_notifies_admins(hub):
         ("mobile_app_ada", "U-USER needs approval to print Benchy", {}), ("mobile_app_cy", "U-USER needs approval to print Benchy", {})]
 
 
+def test_a_review_job_notifies_the_admins_that_it_is_ready_for_review(hub):
+    push(hub)
+    hub.grant(USER, SERIAL)
+    hub.req("POST", "/api/queue", {"file": "a.gcode.3mf", "target": SERIAL, "name": "Clip", "review": True}, user=USER)
+    hub.app.notifier.flush()
+    assert [d["message"] for _, d in notes(hub)] == ["Clip is ready for review"] * 2  # Ada and Cy; the other kinds of jobs are unchanged
+
+
 def button(hub, second, user=ADMIN):
     """Press the button of the notification for `second`, as the phone's owner `user`."""
     hub.app.notifier.on_action({"action": "DRUCKWERK_START_%s_%s" % (SERIAL, second["id"])}, user)

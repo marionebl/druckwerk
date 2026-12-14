@@ -10,6 +10,7 @@ from urllib.parse import unquote
 import pytest
 
 from hubfakes import ADMIN, GCODE, SERIAL, SERIAL2, USER, make_3mf
+from test_review_routes import FACTS, make_variant
 from plates_inbox import MAX_BYTES, PlatesInbox, load_options
 from shared_queue import plate_message, request_message, sha256_hex, sign
 
@@ -590,3 +591,44 @@ def test_a_peer_is_never_an_admin(hub):
     from queue_access import Caller
     peer = hub.app.peers.add("Tillmann")
     assert hub.app.access.is_global_admin(Caller("peer:" + peer["peer"], "Tillmann", "Tillmann")) is False
+
+
+# plate review: variants in job.json
+def test_a_plates_inbox_folder_with_variants_is_one_review_job(hub, gh, tmp_path):
+    for v, (sec, g, lh) in FACTS.items():
+        make_variant(tmp_path / ("in_%s.gcode.3mf" % v), sec, g, lh)
+        FakeGitHub.tree["plates/p1/in_%s.gcode.3mf" % v] = (tmp_path / ("in_%s.gcode.3mf" % v)).read_bytes()
+    make_variant(tmp_path / "extra.gcode.3mf", 100, "1.00", "0.2")
+    FakeGitHub.tree["plates/p1/extra.gcode.3mf"] = (tmp_path / "extra.gcode.3mf").read_bytes()
+    FakeGitHub.tree["plates/p1/job.json"] = json.dumps({
+        "review": True, "name": "Clip", "default": "better",
+        "variants": {"good": "in_good.gcode.3mf", "better": "in_better.gcode.3mf", "best": "in_best.gcode.3mf"}}).encode()
+    box = inbox(hub, gh)
+    assert box.poll() == 2  # one review job, and the extra file as its own job
+    reviews = [j for j in hub.app.queue.jobs if j.get("review")]
+    plain = [j for j in hub.app.queue.jobs if not j.get("review")]
+    assert len(reviews) == 1 and len(plain) == 1 and plain[0]["state"] == "queued"
+    r = reviews[0]
+    assert r["state"] == "pending_approval" and r["name"] == "Clip" and r["review"]["default"] == "better"
+    assert [(v["id"], v["seconds"]) for v in r["review"]["variants"]] == [("good", 6300), ("better", 7440), ("best", 9000)]
+    assert all(os.path.isfile(os.path.join(hub.s.SHARE, v["file"])) for v in r["review"]["variants"])
+    assert r["file"] == next(v["file"] for v in r["review"]["variants"] if v["id"] == "better")
+    assert FakeGitHub.tree == {}, box.last_error
+
+
+def test_a_variant_that_is_not_in_the_folder_is_rejected_and_nothing_is_queued(hub, gh, tmp_path):
+    make_variant(tmp_path / "a.gcode.3mf", 1, "1.00", "0.2")
+    FakeGitHub.tree["plates/p1/a.gcode.3mf"] = (tmp_path / "a.gcode.3mf").read_bytes()
+    FakeGitHub.tree["plates/p1/job.json"] = json.dumps({"review": True, "variants": {"good": "a.gcode.3mf", "better": "gone.gcode.3mf"}}).encode()
+    box = inbox(hub, gh)
+    assert box.poll() == 0 and hub.app.queue.jobs == []
+    assert "gone.gcode.3mf" in box.last_error and "plates/p1/a.gcode.3mf" in FakeGitHub.tree
+
+
+def test_a_signed_peer_plate_with_variants_is_refused(hub, gh, tmp_path):
+    box, peer = host_with_peer(hub, gh)
+    push_signed(tmp_path, peer, extra={"review": True, "variants": {"good": "cube.gcode.3mf"}})
+    assert box.poll() == 0 and hub.app.queue.jobs == []
+    assert "variants" in box.last_error
+    assert FakeGitHub.tree  # kept in the repo
+

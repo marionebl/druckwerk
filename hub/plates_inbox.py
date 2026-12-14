@@ -189,26 +189,31 @@ class PlatesInbox:
             return 0  # an upload still in progress, or only job.json
         meta = self._meta(next((f for f in files if f["name"] == "job.json"), None))
         added, keep = 0, False
-        for f in plates:
-            key = "%s/%s" % (id, f["name"])
-            memo = (key, f["sha"])
-            if key in self.taken:
+        units, bad = self._units(plates, meta)
+        if bad:
+            errors.append("plates/%s: %s" % (id, bad))
+            keep = True
+        for group, variants in units:
+            keys = ["%s/%s" % (id, f["name"]) for f in group]
+            memos = [(k, f["sha"]) for k, f in zip(keys, group)]
+            if all(k in self.taken for k in keys):
                 continue
-            if memo in self.rejected:
+            if any(m in self.rejected for m in memos):
                 keep = True
                 continue
             try:
-                self._add(f, meta, id)
+                self._add_review(variants, meta, id) if variants else self._add(group[0], meta, id)
             except Rejected as e:
-                self.rejected[memo] = str(e)
-                self._note_refused(id, f["name"], meta, e)
-                errors.append("%s: %s" % (key, e))
+                for m in memos:
+                    self.rejected[m] = str(e)
+                self._note_refused(id, group[0]["name"], meta, e)
+                errors.append("%s: %s" % (keys[0], e))
                 keep = True
                 continue
-            self.taken = (self.taken + [key])[-TAKEN_KEEP:]
+            self.taken = (self.taken + keys)[-TAKEN_KEEP:]
             write_json(self.taken_path, self.taken)
             added += 1
-            log("plates inbox: queued %s" % key)
+            log("plates inbox: queued %s" % ", ".join(keys))
         if keep and tree_id:
             self.rejected_dirs[id] = tree_id
         if not keep:
@@ -219,6 +224,25 @@ class PlatesInbox:
                     errors.append("%s: %s (taken, deleted at the next poll)" % (id, e))
                     break
         return added
+
+    @staticmethod
+    def _units(plates, meta):
+        """([(files, variants)], problem): what becomes one job each. variants is {id: file entry} for a plate review, else None.
+        job.json "variants" {id: file name} puts several files into one review job; "review": true alone makes a review of each file."""
+        spec = meta.get("variants")
+        if spec is None:
+            if meta.get("review") is True:
+                return [([f], {"plate": f}) for f in plates], None
+            return [([f], None) for f in plates], None
+        by_name = {f["name"]: f for f in plates}
+        if not isinstance(spec, dict) or not spec:
+            return [], "job.json variants must be an object of variant id to file name"
+        missing = [str(n) for n in spec.values() if not isinstance(n, str) or n not in by_name]
+        if missing:
+            return [], "job.json variants name files that are not .gcode.3mf files in the folder: " + ", ".join(missing)
+        group = {vid: by_name[n] for vid, n in spec.items()}
+        rest = [f for f in plates if f not in group.values()]
+        return [(list(group.values()), group)] + [([f], None) for f in rest], None
 
     def _meta(self, entry):
         if not entry or entry.get("size", 0) > MAX_META:
@@ -283,17 +307,50 @@ class PlatesInbox:
             if problems:
                 raise Rejected(" ".join(problems))
             body = {"target": target, "model": model if target == "any" else "", "name": str(meta.get("name") or "")[:80] or None}
-            # A peer's job never falls back to another owner, or its grant rules (approval, end date, condition) would not apply.
-            for caller in [self._peer_caller(peer)] if peer else self._callers(target, model, meta):
-                try:
-                    return self.app.queue_sliced(self.app.access.bind(self.app.queue, caller), path, body)
-                except Forbidden as e:
-                    if peer:
-                        raise Rejected(str(e))
-                    continue  # this owner may not use that printer; the next candidate may
-                except (ValueError, QueueError) as e:
+            return self._enqueue(peer, target, model, meta, lambda api: self.app.queue_sliced(api, path, body))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def _enqueue(self, peer, target, model, meta, add):
+        """add(api) for the first owner who may add jobs for the printer."""
+        # A peer's job never falls back to another owner, or its grant rules (approval, end date, condition) would not apply.
+        for caller in [self._peer_caller(peer)] if peer else self._callers(target, model, meta):
+            try:
+                return add(self.app.access.bind(self.app.queue, caller))
+            except Forbidden as e:
+                if peer:
                     raise Rejected(str(e))
-            raise Rejected("no owner may add jobs for this printer")
+                continue  # this owner may not use that printer; the next candidate may
+            except (ValueError, QueueError) as e:
+                raise Rejected(str(e))
+        raise Rejected("no owner may add jobs for this printer")
+
+    def _add_review(self, variants, meta, folder):
+        """The files of one plate review become one job waiting for approval."""
+        if self._peer_of(meta):
+            raise Rejected("a signed plate cannot have variants: plate review is not available for shared printers")
+        work = tempfile.mkdtemp(dir=(os.makedirs(self.dir, exist_ok=True) or self.dir))
+        try:
+            paths = {}
+            for vid, entry in variants.items():
+                if entry.get("size", 0) > MAX_BYTES:
+                    raise Rejected("%s: too large: %d MB, the limit is %d MB" % (entry["name"], entry["size"] >> 20, MAX_BYTES >> 20))
+                paths[vid] = os.path.join(work, entry["name"])
+                self._blob(entry, paths[vid])
+                try:
+                    self.app.check_sliced(paths[vid])
+                except ValueError as e:
+                    raise Rejected("%s: %s" % (entry["name"], e))
+            first = next(iter(paths.values()))
+            target, model = self._target(first, meta)
+            for vid, path in paths.items():
+                problems = check_gcode_3mf(path, model)  # the guard that also runs at the print start
+                if problems:
+                    raise Rejected("%s: %s" % (os.path.basename(path), " ".join(problems)))
+            body = {"target": target, "model": model if target == "any" else "", "name": str(meta.get("name") or "")[:80] or None,
+                    "variants": [{"id": vid, "file": path} for vid, path in paths.items()],
+                    "default": meta.get("default") if isinstance(meta.get("default"), str) else None}
+            return self._enqueue(None, target, model, meta, lambda api: self.app.queue_review(api, body, trusted=True))
         finally:
             shutil.rmtree(work, ignore_errors=True)
 

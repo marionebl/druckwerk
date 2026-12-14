@@ -2,11 +2,14 @@
   "llm_tools": {
     "druckwerk_add_to_queue": {
       "properties": [
+        "default",
         "file",
         "model",
         "name",
         "options",
-        "target"
+        "review",
+        "target",
+        "variants"
       ],
       "required": [
         "file"
@@ -14,7 +17,8 @@
     },
     "druckwerk_approve_job": {
       "properties": [
-        "job_id"
+        "job_id",
+        "variant"
       ],
       "required": [
         "job_id"
@@ -61,7 +65,8 @@
     },
     "druckwerk_reject_job": {
       "properties": [
-        "job_id"
+        "job_id",
+        "note"
       ],
       "required": [
         "job_id"
@@ -125,6 +130,14 @@
       "required": [
         "printer"
       ]
+    },
+    "druckwerk_get_review": {
+      "properties": [
+        "job_id"
+      ],
+      "required": [
+        "job_id"
+      ]
     }
   },
   "services": {
@@ -133,12 +146,15 @@
         "file": {
           "required": true
         },
-        "model": {},
-        "name": {},
-        "options": {},
         "target": {
           "default": "any"
-        }
+        },
+        "model": {},
+        "options": {},
+        "name": {},
+        "variants": {},
+        "default": {},
+        "review": {}
       },
       "response": "optional"
     },
@@ -146,7 +162,8 @@
       "fields": {
         "job_id": {
           "required": true
-        }
+        },
+        "variant": {}
       },
       "response": "optional"
     },
@@ -224,7 +241,8 @@
       "fields": {
         "job_id": {
           "required": true
-        }
+        },
+        "note": {}
       },
       "response": "optional"
     },
@@ -297,6 +315,14 @@
         }
       },
       "response": "optional"
+    },
+    "get_review": {
+      "fields": {
+        "job_id": {
+          "required": true
+        }
+      },
+      "response": "only"
     }
   }
 }

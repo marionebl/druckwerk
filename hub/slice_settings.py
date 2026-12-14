@@ -105,6 +105,16 @@ def value(s, key, unit, slots):
     return joined(v, set(slots) if key in PER_FILAMENT and slots else None)
 
 
+def layer_height(path):
+    """The layer height in mm the file was sliced with, or None."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            v = json.loads(files.read_member(z, "Metadata/project_settings.config", files.CONFIG_MAX)).get("layer_height")
+        return float(v[0] if isinstance(v, list) else v)
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, IndexError, zipfile.BadZipFile):
+        return None
+
+
 def read(path):
     """{slicer, groups: [{title, rows: [{key, label, value, unit}]}], all: [[key, text]], plate} or None without settings."""
     try:
