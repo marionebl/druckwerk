@@ -55,6 +55,8 @@ Actions (reads answer with `return_response` only, writes may):
 
 Plate review: a job can carry up to three sliced variants (for example Good, Better, Best). It waits for approval; the person looks at each variant in the 3D view, leaves comments on a layer and a spot, then approves one variant (the others are removed) or requests changes with a note. An agent adds the variants with `add_to_queue` (`variants`, `default`), reads the comments and the decision with `get_review`, and a plates inbox folder with `variants` in `job.json` does the same from a cloud agent.
 
+Source model: a queue job can keep the `.stl` or `.3mf` its slice came from. A model sliced in New print is kept automatically; `POST api/queue`, the agent tool, and a model file in a plates inbox folder take it too. The job page and the history page offer it as a download, so a plate can be sliced again for another filament. See `hub/API.md`.
+
 The LLM API "Druckwerk" (`llm.async_register_api`) offers the same operations as tools (`druckwerk_get_printers` and so on) with a prompt that explains the rules. HA's MCP server lists it among its APIs (admin users only); Assist can use it as an LLM API.
 
 Example with `ha_call_service` (or any REST client: `POST /api/services/druckwerk/add_to_queue?return_response`):

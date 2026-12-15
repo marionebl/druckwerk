@@ -186,8 +186,9 @@ class Bound:
             pending = all(g.get("needs_approval") for g in grants)
         return dict(owner_user_id=self.c.user_id or None, owner_name=self.c.display, pending=pending)
 
-    def add(self, file, source="", target="any", model="", filaments=None, options=None, name=None, review=None):
-        return self.q.add(file, source, target, model, filaments, options, name=name, review=review, **self._add_rule(target, model))
+    def add(self, file, source="", target="any", model="", filaments=None, options=None, name=None, review=None, source_model=None):
+        return self.q.add(file, source, target, model, filaments, options, name=name, review=review, source_model=source_model,
+                          **self._add_rule(target, model))
 
     def add_dry(self, target, ams_id, temp, hours, filament="", name=None):
         if not self.a.registry.get(target):

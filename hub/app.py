@@ -37,7 +37,7 @@ import slice_settings
 from gcode_guard import file_nozzle
 from ha import HAError, HAUnavailable
 from queue_access import Access, Caller, Forbidden, Grants, Unauthorized, caller_from_headers
-from queue_engine import BUSY, START_STATUS_AGE, WAITING, NotFound, Queue, QueueError
+from queue_engine import BUSY, START_STATUS_AGE, WAITING, NotFound, Queue, QueueError, is_model_name
 from queue_peers import Peers
 from queue_registry import Registry, check_nozzles, write_json
 from remotes import Remotes, RemoteError
@@ -1130,6 +1130,8 @@ class App:
         if job.get("kind") == "dry" or not job.get("file"):
             return
         self.drop_share_file(job["file"])
+        if job.get("source_model"):  # kept through settle and cancel; it leaves with its history item
+            self.remove(os.path.join(self.share, os.path.basename(job["source_model"])))
         self.remove(os.path.join(self.data_dir, "plates", job["id"] + ".png"))
         self.remove(self.saved_settings_path(job["id"]))
 
@@ -1206,6 +1208,8 @@ class App:
         sj = self.s.jobs.get(job.get("slice_job") or "")
         if sj and os.path.isfile(sj.get("model") or ""):
             out["model"] = (sj["model"], os.path.basename(sj.get("filename") or sj["model"]))
+        if self.source_path(job):  # the slicer forgets its jobs, the share copy stays
+            out["model"] = (self.source_path(job), self.source_name(job))
         path = (self.kept_slice(it) or {}).get("result")
         if not path and job.get("file") and os.path.isfile(os.path.join(self.share, os.path.basename(job["file"]))):
             path = os.path.join(self.share, os.path.basename(job["file"]))
@@ -1257,6 +1261,28 @@ class App:
             if not file:
                 raise NotFound("no such variant")
         self.send_gcode(h, os.path.join(self.share, os.path.basename(file)))
+
+    def get_queue_source(self, h, m, q, c):
+        """The source model of a queue or history job, under the same rules as its G-code."""
+        snap = self.access.bind(self.queue, c).snapshot()
+        job = next((j for j in snap["jobs"] + snap["history"] if j["id"] == m.group(1)), None)
+        path = job and self.source_path(job)
+        if not path:
+            raise NotFound("this job has no source model")
+        with open(path, "rb") as f:
+            h.head(200, "application/octet-stream", os.fstat(f.fileno()).st_size, "no-store")
+            shutil.copyfileobj(f, h.wfile, 1 << 20)
+
+    def source_path(self, job):
+        """The share copy of a job's source model, or None."""
+        name = job.get("source_model")
+        path = os.path.join(self.share, os.path.basename(name)) if is_model_name(name) else None
+        return path if path and os.path.isfile(path) else None
+
+    @staticmethod
+    def source_name(job):
+        """The file name the person knows: the stored name without its unique suffix."""
+        return re.sub(r"_[0-9a-f]{6}(?=\.[^.]+$)", "", job["source_model"])
 
     def send_gcode(self, h, path):
         try:
@@ -1327,7 +1353,7 @@ class App:
         sj = self.kept_slice(it)
         if sj:
             self.own(c, sj["id"])
-            return self.queue_slice(c, sj, body)
+            return self.queue_slice(c, sj, body, self.source_path(job))
         try:
             path = self.cloud_file(it)
         except ValueError as e:
@@ -1335,7 +1361,7 @@ class App:
         if not self.sliced_file(path):
             raise QueueError("The cloud file is not sliced. Slice the model again.")
         stem = re.sub(r"[^A-Za-z0-9_-]+", "_", str(it.get("title") or "")).strip("_")[:40] or "print"
-        return self.queue_real(c, path, body, stem + ".gcode.3mf")
+        return self.queue_real(c, path, body, stem + ".gcode.3mf", self.source_path(job))
 
     def get_spool_prints(self, h, m, q, c):
         """The settled prints that used one spool, newest first, as history items."""
@@ -1424,7 +1450,7 @@ class App:
     def queue_job(self, h, m, q, c):
         return self.queue_slice(c, self.own(c, m.group(1)), h.json())
 
-    def queue_slice(self, c, job, b):
+    def queue_slice(self, c, job, b, fallback=None):
         if job.get("state") != "done":
             raise QueueError("slice the model first")
         target = b.get("target")
@@ -1436,12 +1462,15 @@ class App:
         use = filament.slice_usage(job["result"])
         name = self.s.print_name(job)
         name = name[:-len(".gcode.3mf")].replace("..", "_") + "_" + secrets.token_hex(3) + ".gcode.3mf"
+        # The model that was sliced is the job's source model; `fallback` is the one a repeated print already had.
+        plan = self.source_plan(job["model"] if os.path.isfile(job.get("model") or "") else fallback)
         added = self.access.bind(self.queue, c).add(
             name, job["filename"], target, model,
             [{"type": f["type"], "colour": f["colour"]} for f in use["filaments"]], b.get("options"),
-            name=b.get("name") or job["filename"].rsplit(".", 1)[0])
+            name=b.get("name") or job["filename"].rsplit(".", 1)[0], source_model=plan and plan[0])
         made = [os.path.join(self.share, name), os.path.join(self.data_dir, "plates", added["id"] + ".png")]
         try:
+            self.stage_source(plan, made)
             os.makedirs(self.share, exist_ok=True)
             with open(job["result"], "rb") as src:
                 # Written after the job passed the access check, so a refused request leaves nothing in the share.
@@ -1525,19 +1554,56 @@ class App:
             raise ValueError("options must be an object")
         f = b.get("file")
         api = self.access.bind(self.queue, c)
+        source = None if b.get("kind") == "dry" else self.resolve_source(b.get("source_model"))
         if b.get("kind") != "dry" and (b.get("variants") is not None or b.get("review") is True):
-            return self.queue_review(api, b)
+            return self.queue_review(api, b, source=source)
         if isinstance(f, str) and f == os.path.basename(f) and not os.path.isfile(os.path.join(self.share, f)) \
                 and os.path.isfile(os.path.join(self.media_dir, f)):
             f = os.path.join(self.media_dir, f)  # a name from the file list (uploads land in the media folder)
         if b.get("kind") == "dry" or not (isinstance(f, str) and f.startswith("/")):
-            return self.queue_routes_add(api, b)
-        return self.queue_sliced(api, self.resolve_media(f), b)
+            return self.queue_routes_add(api, b, source)
+        return self.queue_sliced(api, self.resolve_media(f), b, source=source)
 
-    def queue_real(self, c, real, b, shown):
-        return self.queue_sliced(self.access.bind(self.queue, c), real, b, shown)
+    def resolve_source(self, name):
+        """The real path of a source model named like a queue file (share name, file-list name or absolute path); None when not given."""
+        if name in (None, ""):
+            return None
+        if not isinstance(name, str):
+            raise ValueError("source_model must be a file name or path")
+        if name.startswith("/"):
+            real = os.path.realpath(name)
+            if not any(real == r or real.startswith(r + os.sep) for r in (os.path.realpath(r) for r in self.media_roots)):
+                raise ValueError("the source model must be under /media or /share")
+        elif name == os.path.basename(name):
+            real = next((p for p in (os.path.join(self.share, name), os.path.join(self.media_dir, name)) if os.path.isfile(p)), name)
+        else:
+            raise ValueError("source_model must be a file name or an absolute path")
+        if not is_model_name(os.path.basename(real)):
+            raise ValueError("source_model must be a .stl, .3mf, .obj, .step or .stp file (not a sliced .gcode.3mf)")
+        if not os.path.isfile(real):
+            raise ValueError("no such source model: " + name)
+        if os.path.getsize(real) > files.MAX_UPLOAD:
+            raise ValueError("the source model is over %d MB" % (files.MAX_UPLOAD >> 20))
+        return real
 
-    def queue_sliced(self, api, real, b, shown=None):
+    def source_plan(self, real):
+        """(stored name, path to copy from) of a source model. Always a new copy: the file leaves with its job's history item."""
+        if not real:
+            return None
+        stem, ext = os.path.splitext(os.path.basename(real))
+        return stem.replace("..", "_") + "_" + secrets.token_hex(3) + ext.lower(), real
+
+    def stage_source(self, plan, made):
+        """Copy the model into the share, after the access check; the new path goes on `made` first so a failure removes it."""
+        if plan and plan[1]:
+            os.makedirs(self.share, exist_ok=True)
+            made.append(os.path.join(self.share, plan[0]))
+            shutil.copyfile(plan[1], made[-1])
+
+    def queue_real(self, c, real, b, shown, source=None):
+        return self.queue_sliced(self.access.bind(self.queue, c), real, b, shown, source)
+
+    def queue_sliced(self, api, real, b, shown=None, source=None):
         """Add a sliced .gcode.3mf at `real` to the queue (copied into the share) and return the job; b is the POST body."""
         shown = shown or os.path.basename(real)
         use = filament.slice_usage(real)
@@ -1546,10 +1612,12 @@ class App:
             return self.send_remote(api.c, real, b["target"], b.get("name") or base)
         name = base + "_" + secrets.token_hex(3) + ".gcode.3mf"
         fils = b.get("filaments") or [{"type": x["type"], "colour": x["colour"]} for x in use["filaments"]]
+        plan = self.source_plan(source)
         added = api.add(name, shown, b.get("target", "any"), b.get("model", ""), fils, b.get("options"),
-                        name=b.get("name") or base)
+                        name=b.get("name") or base, source_model=plan and plan[0])
         made = [os.path.join(self.share, name), os.path.join(self.data_dir, "plates", added["id"] + ".png")]
         try:
+            self.stage_source(plan, made)
             self.stamp_nozzle(added, real)
             os.makedirs(self.share, exist_ok=True)
             with open(real, "rb") as src, open(made[0], "wb") as dst:  # after the access check
@@ -1565,9 +1633,9 @@ class App:
             raise
         return added
 
-    def queue_review(self, api, b, trusted=False):
+    def queue_review(self, api, b, trusted=False, source=None):
         """A plate review: one job with the variants of a plate (a share name or a path under /media or /share each), waiting for approval.
-        trusted: the paths are files the caller already fetched and checked (the plates inbox)."""
+        trusted: the paths are files the caller already fetched and checked (the plates inbox). source: the one model of all variants."""
         specs = b.get("variants")
         if specs is None:
             specs = [{"id": "plate", "file": b.get("file")}]
@@ -1594,10 +1662,13 @@ class App:
         chosen = next((f for f in found if f[0].get("id") == default), found[0])
         fils = b.get("filaments") or [{"type": x["type"], "colour": x["colour"]} for x in chosen[3]["filaments"]]
         base = os.path.basename(chosen[1])[:-len(".gcode.3mf")]
+        plan = self.source_plan(source)
         added = api.add(chosen[0]["file"], os.path.basename(chosen[1]), b.get("target", "any"), b.get("model", ""), fils, b.get("options"),
-                        name=b.get("name") or base, review={"variants": [f[0] for f in found], "default": default})
+                        name=b.get("name") or base, review={"variants": [f[0] for f in found], "default": default},
+                        source_model=plan and plan[0])
         made = [os.path.join(self.data_dir, "plates", added["id"] + ".png"), self.saved_settings_path(added["id"])]
         try:
+            self.stage_source(plan, made)
             os.makedirs(self.share, exist_ok=True)
             for spec, real, copy, _ in found:  # after the access check, so a refused request leaves nothing in the share
                 if copy:
@@ -1629,12 +1700,19 @@ class App:
         except RemoteError as e:
             raise HttpError(502, str(e))
 
-    def queue_routes_add(self, api, b):
+    def queue_routes_add(self, api, b, source=None):
         if b.get("kind") == "dry":
             return api.add_dry(b.get("target"), b.get("ams_id"), b.get("temp"), b.get("hours"), b.get("filament", ""),
                                name=b.get("name"))
+        plan = self.source_plan(source)
         job = api.add(b.get("file"), b.get("source", ""), b.get("target", "any"), b.get("model", ""),
-                      b.get("filaments"), b.get("options"), name=b.get("name"))
+                      b.get("filaments"), b.get("options"), name=b.get("name"), source_model=plan and plan[0])
+        made = []
+        try:
+            self.stage_source(plan, made)
+        except BaseException:
+            self.drop_new_job(job, made)
+            raise
         self.stamp_nozzle(job, os.path.join(self.share, job["file"]))
         return job
 
@@ -2329,6 +2407,7 @@ class App:
             ("GET", r"/api/printers/([^/]+)/cover", lambda h, m, q: self.get_cover(h, m, q, self.caller(h))),
             ("GET", r"/api/queue/" + JOB_ID + r"/plate\.png", lambda h, m, q: self.get_plate(h, m, q, self.caller(h))),
             ("GET", r"/api/queue/" + JOB_ID + r"/gcode", w(self.get_queue_gcode)),
+            ("GET", r"/api/queue/" + JOB_ID + r"/source", w(self.get_queue_source)),
             ("POST", r"/api/queue", w(self.post_queue)),
             ("POST", r"/api/printers/([^/]+)/drying", w(self.post_drying)),
             ("POST", r"/api/printers/([^/]+)/drying/stop", w(self.post_drying_stop)),

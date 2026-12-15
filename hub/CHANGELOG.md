@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.66.0 (unreleased)
+
+- A queue job can keep its source model, the `.stl` or `.3mf` the slice came from, next to the sliced file, so a re-slice for another filament needs no model rebuilt from G-code. Job key `source_model` (the key `source` already holds the shown name of the sliced file).
+- Server: `POST /api/queue` takes `source_model` (a share name, a file-list name from the media folder, or an absolute path under `/media` or `/share`; `.stl`, `.3mf`, `.obj`, `.step`, `.stp`, up to 64 MB; 400 otherwise); one model for all variants of a review. `GET /api/queue/{id}/source` downloads it, also for a history job, and `GET /api/history/{id}/file` serves it. The file stays when the print finishes or the job is cancelled and goes when the job leaves the history. A job made from a slice made here (New print, History "same settings") takes the sliced model automatically.
+- Plates inbox: a `.stl` or `.3mf` in the plate folder becomes the source model; with several, `job.json` `"source": "<file name>"` picks one, without it none is taken and the Setup view shows a note. The plate is not refused. Signed plates of a peer take no source model.
+- Agent tools and action: `druckwerk_add_to_queue` takes `source_model`.
+- UI: the job page and the history page show a "Source model" download link, or "No source model stored".
+
 ## 3.65.1 (unreleased)
 
 - A file name from the file list (the media folder) is copied into the queue folder when it is queued. Before, the job had no file and its start failed with "File not found".

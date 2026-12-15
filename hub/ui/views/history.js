@@ -164,7 +164,7 @@ async function detailView(ctx, root, id) {
       ['Printer', t.printer_name], ['Started by', startedBy(t)], ['Started', t.started_at ? dateTime(t.started_at) : null],
       ['Finished', t.ended_at ? dateTime(t.ended_at) : null], ['Print time', secs ? durSec(secs) : null],
       ['Filament', t.grams ? Math.round(t.grams) + ' g' : null], ['Cost', t.cost != null ? money(t.cost) : null],
-      ['File', job?.source || job?.file],
+      ['File', job?.source || job?.file], ['Source model', D.sourceModel(job)],
       ['Error', (t.error || job?.error) && h('span', { style: 'color:var(--err)' }, t.error || job.error)]]),
     // With a model image on top, the camera's last frame gets its own card; without one it is the top image.
     blocks: [(job?.plate_png || t.cover_url) && t.frame_url ? D.card('Last camera frame', thumb(t.frame_url, 'frame-img')) : null,

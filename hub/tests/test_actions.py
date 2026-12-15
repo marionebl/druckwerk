@@ -338,3 +338,11 @@ def test_manifest_equals_the_integration_fixture():
     """tests/fixtures/manifest.json is what the integration tests load; it must follow the app."""
     with open(os.path.join(HERE, "..", "..", "tests", "fixtures", "manifest.json")) as f:
         assert actions.manifest() == json.load(f)
+
+
+def test_add_to_queue_takes_a_source_model(hub):
+    (hub.media / "druckwerk" / "box.stl").write_bytes(b"solid box\nendsolid box\n")
+    job = ok(act(hub, "add_to_queue", {"file": "a.gcode.3mf", "target": SERIAL, "source_model": "box.stl"}))["job"]
+    assert job["source_model"].startswith("box_") and os.path.isfile(os.path.join(hub.s.SHARE, job["source_model"]))
+    job = ok(tool(hub, "druckwerk_add_to_queue", {"file": "b.gcode.3mf", "target": SERIAL, "source_model": "box.stl"}))["job"]
+    assert job["source_model"].endswith(".stl")

@@ -207,6 +207,12 @@ ACTIONS = {
                 "The id of the variant shown first. Left out: the first variant.",
                 tool="Id of the variant shown first",
                 example="better", selector=TEXT),
+            "source_model": F(
+                "string", "Source model",
+                "The .stl or .3mf the slice was made from: a name in the share or in the media file list, or an absolute path "
+                "under /media or /share. It is kept with the job and its history, so the plate can be sliced again for another filament.",
+                tool="Source .stl or .3mf of the sliced file: share or file-list name, or a path under /media or /share",
+                example="benchy.stl", selector=TEXT),
             "review": F(
                 "bool", "Review",
                 "Plate review with the single file: the job waits for approval in the app, whatever the grants say.",
@@ -518,7 +524,7 @@ TOOLS = {
         "running jobs, optional history."), READ),
     "druckwerk_add_to_queue": ("add_to_queue", (
         "Add a job to the queue from a sliced .gcode.3mf name in the share. Does not start a print. With variants "
-        "(or review) the person reviews the plate in the app first."), WRITE),
+        "(or review) the person reviews the plate in the app first. Always pass source_model, the .stl or .3mf it was sliced from."), WRITE),
     "druckwerk_get_review": ("get_review", (
         "Read a plate review: variants, the person's comments and the decision (approved variant or requested "
         "changes with note), for a job in the queue or the history."), READ),
@@ -774,7 +780,8 @@ class Ops:
             "printers": snap.get("printers", []),
         }
 
-    def add_to_queue(self, file, target="any", model=None, options=None, name=None, variants=None, default=None, review=None):
+    def add_to_queue(self, file, target="any", model=None, options=None, name=None, variants=None, default=None, review=None,
+                     source_model=None):
         if target != "any":
             target = self.serial(target)
         body = {"target": target, "options": options or {}}
@@ -786,6 +793,8 @@ class Ops:
             body["file"] = file
         if default:
             body["default"] = default
+        if source_model:
+            body["source_model"] = source_model
         if review:
             body["review"] = True
         if target == "any":

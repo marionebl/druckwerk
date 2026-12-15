@@ -14,6 +14,14 @@ const BED_TYPES = [['auto', 'Auto'], ['cool_plate', 'Cool Plate'], ['eng_plate',
 const QUALITY = { good: 'Good', better: 'Better', best: 'Best' };
 const shown = (k, v) => (k === 'bed_type' ? BED_TYPES.find(([x]) => x === v)?.[1] || v : v === true ? 'On' : v === false ? 'Off' : v === 'auto' ? 'Auto' : String(v));
 
+// The source model of a job as a download link; the row always shows, so the facts do not move when it is missing.
+export function sourceModel(j) {
+  if (!j || j.kind === 'dry' || !j.file) return null;
+  if (!j.source_model) return h('span', { class: 'muted', 'data-no-source': '' }, 'No source model stored');
+  const name = j.source_model.replace(/_[0-9a-f]{6}(?=\.[^.]+$)/, '');
+  return h('a', { href: api.queueSourceUrl(j.id), download: name, 'data-source-model': '' }, name);
+}
+
 // A definition list that skips rows without a value.
 export function facts(rows) {
   const rs = rows.filter(([, v]) => v != null && v !== false && v !== '' && !(Array.isArray(v) && !v.length));

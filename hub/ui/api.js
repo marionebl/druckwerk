@@ -178,6 +178,7 @@ export const api = {
   queue: () => get('api/queue'),
   jobAction: (id, action, body) => post(`api/queue/${q(id)}/${action}`, body),
   // One job, also after it left the queue (a review job stays readable with its comments and decision).
+  queueSourceUrl: (id) => `api/queue/${q(id)}/source`,
   queueOne: (id) => call('GET', `api/queue/${q(id)}`),
   addComment: (id, body) => post(`api/queue/${q(id)}/comments`, body),
   deleteComment: (id, cid) => del(`api/queue/${q(id)}/comments/${q(cid)}`),

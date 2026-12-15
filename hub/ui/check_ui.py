@@ -452,6 +452,7 @@ def check_history_details(page, base, ident, go, shot):
         assert want in body, f"history detail shows {want!r}"
     assert page.locator("a.spoolprint[href='#/filament/5000']").count() == 1, "the spool links to the filament detail"
     page.wait_for_selector(".preview3d", timeout=8000)  # the slice is still stored: the 3D preview
+    assert page.locator(".detail a[data-source-model]").text_content() == "cable_clip_set.stl", "the history item offers the source model"
     check_settings(page, base, ident, shot)
     page.get_by_role("button", name="Reslice").click()
     hash_is(page, "#/new")
@@ -466,6 +467,7 @@ def check_history_details(page, base, ident, go, shot):
     page.wait_for_selector(".detail")
     body = page.locator(".detail").text_content()
     assert "Druckwerk only" in body and "The printer is busy" in body and "Print options" in body, "a job-only item shows its error and settings"
+    assert page.locator(".detail [data-no-source]").count() == 1, "a job without a source model says so"
     page.wait_for_selector("h2:has-text('Slicing settings')")
     assert "No slicing settings for this print" in page.locator(".detail").text_content(), "a job without a file says so"
     if ident == "admin":
@@ -493,7 +495,7 @@ def check_history_download(page, base, ident):
         fresh(page, f"{base}/?as={ident}#/history/{id_}")
         page.wait_for_function("() => /Slicing settings|No slicing settings|Saved when|Read from/.test(document.querySelector('.detail')?.textContent || '')", timeout=8000)
         page.wait_for_timeout(300)
-        return page.locator(".detail a[download]")
+        return page.locator(".detail a[download]:not([data-source-model])")
     a = open_item(TASK_CLIPS)
     assert a.count() == 1 and "Download model" in a.text_content() and a.get_attribute("download") == "cable_clip_set.stl", "a print with its model offers the model"
     assert page.evaluate("async h => (await fetch(h)).status", a.get_attribute("href")) == 200, "the link downloads"
@@ -556,7 +558,13 @@ def check_queue_details(page, base, ident, go, shot):
     for want in ("Change this job", "Flow dynamics calibration", "Slice", "Better", "0.20mm Standard"):
         assert want in body, f"queue detail shows {want!r}"
     page.wait_for_selector(".preview3d", timeout=8000)
+    link = page.locator(".detail a[data-source-model]")
+    assert link.text_content() == "cable_clip_set.stl" and link.get_attribute("href") == f"api/queue/{JOB_CLIPS}/source", "the job offers its source model"
+    assert link.get_attribute("download") == "cable_clip_set.stl"
     shot("queue-detail")
+    fresh(page, f"{base}/?as={ident}#/queue/a00000000003")  # no source model: a hint in the same row, not a missing row
+    page.wait_for_selector(".detail")
+    assert page.locator(".detail dt:has-text('Source model')").count() == 1 and page.locator(".detail [data-no-source]").text_content() == "No source model stored"
     # a fresh job to change and cancel: print the finished clip set again
     go(f"#/history/{TASK_CLIPS}", ".detail")
     page.get_by_role("button", name=SAME).click()

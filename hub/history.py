@@ -46,7 +46,7 @@ def jobs_of(queue):
         return [dict(j) for j in queue.jobs + queue.history if j.get("printer") and j.get("started_at") and j["state"] in JOB_STATES]
 
 
-JOB_FIELDS = ("id", "name", "state", "error", "file", "source", "target", "model", "filaments", "options", "spools_used",
+JOB_FIELDS = ("id", "name", "state", "error", "file", "source", "source_model", "target", "model", "filaments", "options", "spools_used",
               "grams", "filament_grams", "print_seconds", "cost", "plate_png", "slice_job", "slice", "owner_user_id", "owner_name",
               "created_at", "started_at", "finished_at")
 FINAL = ("done", "failed", "cancelled")

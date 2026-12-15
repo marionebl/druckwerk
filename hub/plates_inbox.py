@@ -1,6 +1,6 @@
 """Plates inbox: a private GitHub repo that cloud agents push sliced plates to, polled into the print queue.
 
-Layout: plates/<id>/<name>.gcode.3mf, optionally plates/<id>/job.json. A plate that is added to the queue is removed from
+Layout: plates/<id>/<name>.gcode.3mf, optionally plates/<id>/job.json and the .stl or .3mf the plate was sliced from. A plate that is added to the queue is removed from
 the repo. Nothing here starts a print.
 
 With peers (hub/SHARED_QUEUE.md) the same repo is also the mailbox to other installs: only signed plates are taken, signed
@@ -22,7 +22,7 @@ from app import log
 from gcode_guard import check_gcode_3mf, file_model, same_model
 import shared_queue
 from queue_access import Caller, Forbidden
-from queue_engine import BUSY, WAITING, QueueError
+from queue_engine import BUSY, WAITING, QueueError, is_model_name
 from queue_registry import write_json
 
 API = "https://api.github.com"
@@ -189,6 +189,7 @@ class PlatesInbox:
             return 0  # an upload still in progress, or only job.json
         meta = self._meta(next((f for f in files if f["name"] == "job.json"), None))
         added, keep = 0, False
+        source = self._source(files, meta, id, errors)
         units, bad = self._units(plates, meta)
         if bad:
             errors.append("plates/%s: %s" % (id, bad))
@@ -202,7 +203,7 @@ class PlatesInbox:
                 keep = True
                 continue
             try:
-                self._add_review(variants, meta, id) if variants else self._add(group[0], meta, id)
+                self._add_review(variants, meta, id, source) if variants else self._add(group[0], meta, id, source)
             except Rejected as e:
                 for m in memos:
                     self.rejected[m] = str(e)
@@ -224,6 +225,22 @@ class PlatesInbox:
                     errors.append("%s: %s (taken, deleted at the next poll)" % (id, e))
                     break
         return added
+
+    @staticmethod
+    def _source(files, meta, id, errors):
+        """The folder's file entry of the source model, or None. Several models need job.json "source"; without a choice none is taken, with a note."""
+        models = [f for f in files if is_model_name(f["name"]) and SAFE.fullmatch(f["name"])]
+        want = meta.get("source")
+        pick = [f for f in models if f["name"] == want] if want is not None else models
+        if len(pick) != 1:
+            if want is not None or len(models) > 1:
+                errors.append("plates/%s: no source model taken: %s" % (id, "job.json source is not a model file in the folder" if want is not None
+                                                                         else "several models, name one in job.json source"))
+            return None
+        if pick[0].get("size", 0) > MAX_BYTES:
+            errors.append("plates/%s: no source model taken: %s is over %d MB" % (id, pick[0]["name"], MAX_BYTES >> 20))
+            return None
+        return pick[0]
 
     @staticmethod
     def _units(plates, meta):
@@ -288,7 +305,7 @@ class PlatesInbox:
             self.refused = (self.refused + [{"folder": folder, "file": file, "peer": peer, "error": str(why), "at": int(self.clock()),
                                              "printer": meta.get("printer")}])[-KEEP_LISTED:]
 
-    def _add(self, entry, meta, folder=""):
+    def _add(self, entry, meta, folder="", source=None):
         peer = self._peer_of(meta)
         if entry.get("size", 0) > MAX_BYTES:
             raise Rejected("too large: %d MB, the limit is %d MB" % (entry["size"] >> 20, MAX_BYTES >> 20))
@@ -307,7 +324,8 @@ class PlatesInbox:
             if problems:
                 raise Rejected(" ".join(problems))
             body = {"target": target, "model": model if target == "any" else "", "name": str(meta.get("name") or "")[:80] or None}
-            return self._enqueue(peer, target, model, meta, lambda api: self.app.queue_sliced(api, path, body))
+            src = self._fetch_source(source, work) if source and not peer else None  # a signature does not cover the model
+            return self._enqueue(peer, target, model, meta, lambda api: self.app.queue_sliced(api, path, body, source=src))
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -325,7 +343,13 @@ class PlatesInbox:
                 raise Rejected(str(e))
         raise Rejected("no owner may add jobs for this printer")
 
-    def _add_review(self, variants, meta, folder):
+    def _fetch_source(self, entry, work):
+        path = os.path.join(work, "source", entry["name"])
+        os.makedirs(os.path.dirname(path))
+        self._blob(entry, path)
+        return path
+
+    def _add_review(self, variants, meta, folder, source=None):
         """The files of one plate review become one job waiting for approval."""
         if self._peer_of(meta):
             raise Rejected("a signed plate cannot have variants: plate review is not available for shared printers")
@@ -350,7 +374,8 @@ class PlatesInbox:
             body = {"target": target, "model": model if target == "any" else "", "name": str(meta.get("name") or "")[:80] or None,
                     "variants": [{"id": vid, "file": path} for vid, path in paths.items()],
                     "default": meta.get("default") if isinstance(meta.get("default"), str) else None}
-            return self._enqueue(None, target, model, meta, lambda api: self.app.queue_review(api, body, trusted=True))
+            src = self._fetch_source(source, work) if source else None
+            return self._enqueue(None, target, model, meta, lambda api: self.app.queue_review(api, body, trusted=True, source=src))
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
