@@ -1587,11 +1587,9 @@ class App:
         return real
 
     def source_plan(self, real):
-        """(stored name, path to copy from or None) of a source model: a file already in the share is used as it is."""
+        """(stored name, path to copy from) of a source model. Always a new copy: the file leaves with its job's history item."""
         if not real:
             return None
-        if os.path.dirname(os.path.realpath(real)) == os.path.realpath(self.share):
-            return os.path.basename(real), None
         stem, ext = os.path.splitext(os.path.basename(real))
         return stem.replace("..", "_") + "_" + secrets.token_hex(3) + ext.lower(), real
 

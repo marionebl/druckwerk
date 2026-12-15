@@ -41,13 +41,17 @@ def test_a_source_model_by_absolute_path_with_an_absolute_sliced_file(hub):
     assert hub.req("GET", "/api/queue/%s/source" % job["id"], user=ADMIN) == (200, STL)
 
 
-def test_a_source_model_already_in_the_share_is_not_copied(hub):
+def test_each_job_has_its_own_copy_of_a_source_model_in_the_share(hub):
+    # Two jobs on one share file would lose it when the older one leaves the history.
     hub.setup_printers()
     os.makedirs(hub.s.SHARE, exist_ok=True)
     with open(os.path.join(hub.s.SHARE, "keep.stl"), "wb") as f:
         f.write(STL)
-    job = add(hub, source_model="keep.stl")[1]
-    assert job["source_model"] == "keep.stl"
+    first = add(hub, source_model="keep.stl")[1]
+    second = add(hub, source_model=first["source_model"])[1]
+    assert first["source_model"] != second["source_model"]
+    hub.app.drop_job_files(first)
+    assert hub.req("GET", "/api/queue/%s/source" % second["id"], user=ADMIN) == (200, STL)
 
 
 def test_a_job_without_a_source_model_has_none_to_download(hub):
