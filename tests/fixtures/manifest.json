@@ -2,6 +2,84 @@
   "api_version": 1,
   "actions": [
     {
+      "name": "slice",
+      "description": "Slice one positioned 3MF for review. HA admins only.",
+      "response": "only",
+      "serial_fields": [
+        "printer"
+      ],
+      "title": "Slice for plate review",
+      "fields": {
+        "printer": {
+          "required": true,
+          "title": "Printer",
+          "description": "Local printer serial.",
+          "selector": {
+            "text": {}
+          }
+        },
+        "file": {
+          "required": true,
+          "title": "Model",
+          "description": "Unsliced 3MF file name.",
+          "selector": {
+            "text": {}
+          }
+        },
+        "model_base64": {
+          "required": false,
+          "title": "Inline model",
+          "description": "Optional base64 3MF.",
+          "selector": {
+            "text": {}
+          }
+        },
+        "material": {
+          "required": true,
+          "title": "Material",
+          "description": "Generic filament type.",
+          "selector": {
+            "text": {}
+          }
+        },
+        "quality": {
+          "required": false,
+          "title": "Quality",
+          "description": "Process preset.",
+          "default": "better",
+          "selector": {
+            "text": {}
+          }
+        },
+        "bed": {
+          "required": false,
+          "title": "Plate",
+          "description": "Build plate preset.",
+          "default": "Textured PEI Plate",
+          "selector": {
+            "text": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "get_slice",
+      "description": "Read your slice and its review path.",
+      "response": "only",
+      "serial_fields": [],
+      "title": "Slice result",
+      "fields": {
+        "slice_id": {
+          "required": true,
+          "title": "Slice ID",
+          "description": "ID returned by slice.",
+          "selector": {
+            "text": {}
+          }
+        }
+      }
+    },
+    {
       "name": "print_file",
       "description": "Sends a .gcode.3mf file to a printer as a cloud print through the add-on.",
       "response": "optional",
@@ -768,8 +846,76 @@
     }
   ],
   "llm": {
-    "prompt": "Druckwerk manages 3D printers: printer status, the print queue and starting prints. Models are sliced in the browser, not by this app.\nRules:\n- You act as the signed-in Home Assistant user. Home Assistant admins and printer owners are admins of their printers.\n  Users may add jobs on printers they have an active grant for (some grants need an admin's approval), cancel their own jobs\n  and reorder only within their own queue slots. Only admins skip, move, approve, reject, retry and start jobs. A refusal\n  starting with \"rule:\" is final; tell the person, do not try another way round.\n- This app has no slice tool. A person slices in the app's New print page, in the browser. You work with sliced\n  .gcode.3mf files that are already in the share.\n- Typical flow: druckwerk_get_printers (serial, AMS trays as unit:slot), druckwerk_add_to_queue with the sliced file\n  name. Adding to the queue never starts a print.\n- Never start a print on your own. Before druckwerk_start_next or druckwerk_start_job, show the person the sliced plate\n  review and a current camera snapshot (druckwerk_camera_snapshot), ask whether the plate is clear and the print may\n  start, and call only after an explicit yes, with plate_clear and confirmed_by_person both true. Without both the call is refused.\n- Printers are named by serial number, printer name or device id. Job ids are 12 hex characters.\n",
+    "prompt": "Druckwerk manages 3D printers: printer status, the print queue and starting prints.\nRules:\n- You act as the signed-in Home Assistant user. Home Assistant admins and printer owners are admins of their printers.\n  Users may add jobs on printers they have an active grant for (some grants need an admin's approval), cancel their own jobs\n  and reorder only within their own queue slots. Only admins skip, move, approve, reject, retry and start jobs. A refusal\n  starting with \"rule:\" is final; tell the person, do not try another way round.\n- For a positioned 3MF use druckwerk_slice once, then poll druckwerk_get_slice_results. Share the review_path\n  and warnings with the person. The plate already awaits review. Do not add it again or approve it for the person.\n- Typical flow: druckwerk_get_printers (serial, AMS trays as unit:slot), druckwerk_add_to_queue with the sliced file\n  name. Adding to the queue never starts a print.\n- Never start a print on your own. Before druckwerk_start_next or druckwerk_start_job, show the person the sliced plate\n  review and a current camera snapshot (druckwerk_camera_snapshot), ask whether the plate is clear and the print may\n  start, and call only after an explicit yes, with plate_clear and confirmed_by_person both true. Without both the call is refused.\n- Printers are named by serial number, printer name or device id. Job ids are 12 hex characters.\n",
     "tools": [
+      {
+        "name": "druckwerk_slice",
+        "description": "Slice a positioned, single-plate direct-mesh 3MF with generic filament and a 0.4 mm nozzle. HA admins only. Creates a review, never starts a print. Poll druckwerk_get_slice_results.",
+        "annotations": {
+          "read_only": false,
+          "destructive": false,
+          "idempotent": false,
+          "open_world": false
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "printer": {
+              "type": "string",
+              "description": "Local printer serial"
+            },
+            "file": {
+              "type": "string",
+              "description": "Positioned .3mf name in the share or media list, or name for inline data"
+            },
+            "model_base64": {
+              "type": "string",
+              "description": "Optional base64 model instead of reading the file, 512 KiB request limit"
+            },
+            "material": {
+              "type": "string",
+              "description": "Generic type, e.g. PETG"
+            },
+            "quality": {
+              "type": "string",
+              "description": "good, better or best",
+              "default": "better"
+            },
+            "bed": {
+              "type": "string",
+              "description": "Exact plate preset",
+              "default": "Textured PEI Plate"
+            }
+          },
+          "required": [
+            "printer",
+            "file",
+            "material"
+          ]
+        }
+      },
+      {
+        "name": "druckwerk_get_slice_results",
+        "description": "Read your slice state, estimates, warnings and HA review path.",
+        "annotations": {
+          "read_only": true,
+          "destructive": false,
+          "idempotent": true,
+          "open_world": false
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "slice_id": {
+              "type": "string",
+              "description": "slice_id returned by druckwerk_slice"
+            }
+          },
+          "required": [
+            "slice_id"
+          ]
+        }
+      },
       {
         "name": "druckwerk_get_printers",
         "description": "Status of the printers you may use: state, progress, remaining time, end time, layer, temperatures, AMS trays (unit and slot), HMS errors, current job, queue length.",
@@ -1283,5 +1429,5 @@
       }
     ]
   },
-  "revision": "de8c3c623865"
+  "revision": "746d22f9725d"
 }

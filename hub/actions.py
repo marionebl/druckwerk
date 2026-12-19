@@ -46,6 +46,26 @@ def F(kind, title, description, **extra):
 
 
 ACTIONS = {
+    "slice": {
+        "title": "Slice for plate review", "description": "Slice one positioned 3MF for review. HA admins only.",
+        "response": "only", "serial_fields": ["printer"],
+        "fields": {
+            "printer": F("string", "Printer", "Local printer serial.", required=True, selector=TEXT, tool="Local printer serial"),
+            "file": F("string", "Model", "Unsliced 3MF file name.", required=True, selector=TEXT,
+                      tool="Positioned .3mf name in the share or media list, or name for inline data"),
+            "model_base64": F("string", "Inline model", "Optional base64 3MF.", selector=TEXT,
+                              tool="Optional base64 model instead of reading the file, 512 KiB request limit"),
+            "material": F("string", "Material", "Generic filament type.", required=True, selector=TEXT, tool="Generic type, e.g. PETG"),
+            "quality": F("string", "Quality", "Process preset.", default="better", selector=TEXT, tool="good, better or best"),
+            "bed": F("string", "Plate", "Build plate preset.", default="Textured PEI Plate", selector=TEXT, tool="Exact plate preset"),
+        },
+    },
+    "get_slice": {
+        "title": "Slice result", "description": "Read your slice and its review path.",
+        "response": "only", "serial_fields": [],
+        "fields": {"slice_id": F("string", "Slice ID", "ID returned by slice.", required=True, selector=TEXT,
+                                 tool="slice_id returned by druckwerk_slice")},
+    },
     "print_file": {
         "title": "Print file",
         "description": (
@@ -491,14 +511,14 @@ ACTIONS = {
     },
 }
 
-PROMPT = """Druckwerk manages 3D printers: printer status, the print queue and starting prints. Models are sliced in the browser, not by this app.
+PROMPT = """Druckwerk manages 3D printers: printer status, the print queue and starting prints.
 Rules:
 - You act as the signed-in Home Assistant user. Home Assistant admins and printer owners are admins of their printers.
   Users may add jobs on printers they have an active grant for (some grants need an admin's approval), cancel their own jobs
   and reorder only within their own queue slots. Only admins skip, move, approve, reject, retry and start jobs. A refusal
   starting with "rule:" is final; tell the person, do not try another way round.
-- This app has no slice tool. A person slices in the app's New print page, in the browser. You work with sliced
-  .gcode.3mf files that are already in the share.
+- For a positioned 3MF use druckwerk_slice once, then poll druckwerk_get_slice_results. Share the review_path
+  and warnings with the person. The plate already awaits review. Do not add it again or approve it for the person.
 - Typical flow: druckwerk_get_printers (serial, AMS trays as unit:slot), druckwerk_add_to_queue with the sliced file
   name. Adding to the queue never starts a print.
 - Never start a print on your own. Before druckwerk_start_next or druckwerk_start_job, show the person the sliced plate
@@ -516,6 +536,9 @@ READ, WRITE, CANCEL = hints(True, idempotent=True), hints(False), hints(False, d
 SAFETY = " Admins only. " + CONFIRM_TEXT
 # tool name -> (action, description, annotations). The tool takes the fields of its action.
 TOOLS = {
+    "druckwerk_slice": ("slice", "Slice a positioned, single-plate direct-mesh 3MF with generic filament and a 0.4 mm nozzle. "
+                        "HA admins only. Creates a review, never starts a print. Poll druckwerk_get_slice_results.", WRITE),
+    "druckwerk_get_slice_results": ("get_slice", "Read your slice state, estimates, warnings and HA review path.", READ),
     "druckwerk_get_printers": ("get_printers", (
         "Status of the printers you may use: state, progress, remaining time, end time, layer, temperatures, "
         "AMS trays (unit and slot), HMS errors, current job, queue length."), READ),
@@ -734,8 +757,15 @@ def write(path, data):
 class Ops:
     """One call of one user. call(method, path, body=None, data=None, binary=False, timeout=30) asks the app as that user."""
 
-    def __init__(self, call, media_dir, send_print):
+    def __init__(self, call, media_dir, send_print, slicing=None):
         self.call, self.media_dir, self.send_print = call, media_dir, send_print
+        self.slicing = slicing
+
+    def slice(self, **fields):
+        return self.slicing(**fields)
+
+    def get_slice(self, slice_id):
+        return self.slicing(slice_id=slice_id)
 
     def print_file(self, **fields):
         return self.send_print(fields)

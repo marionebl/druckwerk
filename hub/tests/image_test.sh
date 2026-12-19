@@ -2,8 +2,8 @@
 # Builds the app image, then checks what a user depends on: no vendor libs in the image, the plugin is downloaded at start
 # (from a local fake CDN serving the real zip, so the pinned hash is really checked; a wrong hash must install nothing),
 # the bridge answers on its own port and through ingress and runs on this arch, the browser slicer's files are served
-# (engine presets), and G-code made by a browser is stored and printed through the API (bridge and HA mocked). The app has
-# no server-side slicer; the slicing itself runs in a browser (hub/tests/browser_test.sh). SKIP_BUILD=1 reuses an existing image $IMG.
+# (engine presets), and G-code made by a browser is stored and printed through the API (bridge and HA mocked). Integration slicing runs in Node,
+# interactive slicing in the browser (hub/tests/browser_test.sh). SKIP_BUILD=1 reuses an existing image $IMG.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
 IMG=${IMG:-druckwerk-test}
@@ -64,9 +64,30 @@ health "via ingress" $B/api/bridge/api/health
 page=$(curl -fsS $B/); grep -q '<title>Druckwerk</title>' <<<"$page"
 js=$(curl -fsS $B/api.js); grep -q "api/me" <<<"$js"; curl -fsS -o /dev/null $B/views/queue.js; echo "web UI served at /"
 curl -fsS "${ID[@]}" $B/api/bridge/ | grep -q 'Druckwerk bridge'
-# The browser slices; the app only serves the engine and stores the G-code the browser uploads. Upload a model, ask for the
+# For New print the app serves the engine and stores the G-code the browser uploads. Upload a model, ask for the
 # filament preset (read from the engine presets in the image), upload a real vendor-slicer H2S G-code like the browser does.
 J=$(curl -fsS "${ID[@]}" -X POST --data-binary @"$REPO/hub/tests/fixtures/test_plate.stl" "$B/api/jobs?name=test_plate.stl" | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
+# Exercise the packaged runtime without contacting a printer or creating a job.
+docker exec -i -w /srv "$IMG" python3 - <<'PYTHON'
+import tempfile
+from pathlib import Path
+import headless
+import slicer_server as s
+
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp)
+    presets = s.presets_of("H2S")
+    filament = s.choose_filament(presets["filaments"], {"idx": "", "type": "PETG"})
+    bed = "Textured PEI Plate"
+    configs = {"machine": dict(presets["machine"], curr_bed_type=bed),
+               "process": dict(presets["process"]["better"], curr_bed_type=bed),
+               "filaments": [filament["config"]]}
+    vertices = [[80,80,0], [100,80,0], [80,100,0], [80,80,20]]
+    positions = [v for i in [0,2,1, 0,1,3, 0,3,2, 1,2,3] for v in vertices[i]]
+    obj = {"name": "Part 1", "mesh": {"positions": positions}, "config": {"wall_loops": "3"}}
+    gcode, stats, _ = headless.run_engine(s.ENGINE, folder, {"configs": configs, "objects": [obj], "output": {"toolpaths": False}})
+    assert b"G1 " in gcode and stats["filamentG"] > 0 and stats["printTimeSeconds"] > 0
+PYTHON
 FIL=$(curl -fsS "${ID[@]}" "$B/api/engine/filament?serial=H2S0001&tray=0:0" | python3 -c 'import json,sys;print(json.load(sys.stdin)["filament"])')
 echo "filament preset from the image's engine presets: $FIL"
 curl -fsS "${ID[@]}" -o /dev/null -w 'engine version.json %{http_code}\n' $B/engine/version.json

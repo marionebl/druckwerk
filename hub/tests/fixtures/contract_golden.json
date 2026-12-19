@@ -139,6 +139,29 @@
       "required": [
         "job_id"
       ]
+    },
+    "druckwerk_get_slice_results": {
+      "properties": [
+        "slice_id"
+      ],
+      "required": [
+        "slice_id"
+      ]
+    },
+    "druckwerk_slice": {
+      "properties": [
+        "bed",
+        "file",
+        "material",
+        "model_base64",
+        "printer",
+        "quality"
+      ],
+      "required": [
+        "file",
+        "material",
+        "printer"
+      ]
     }
   },
   "services": {
@@ -322,6 +345,35 @@
       "fields": {
         "job_id": {
           "required": true
+        }
+      },
+      "response": "only"
+    },
+    "get_slice": {
+      "fields": {
+        "slice_id": {
+          "required": true
+        }
+      },
+      "response": "only"
+    },
+    "slice": {
+      "fields": {
+        "bed": {
+          "default": "Textured PEI Plate"
+        },
+        "file": {
+          "required": true
+        },
+        "material": {
+          "required": true
+        },
+        "model_base64": {},
+        "printer": {
+          "required": true
+        },
+        "quality": {
+          "default": "better"
         }
       },
       "response": "only"

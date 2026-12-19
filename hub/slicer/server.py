@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Slicer server: serves the browser slicer (WASM engine and presets), stores the G-code the browser made, sends it to a printer.
 
-The app does not slice. The browser does, with the OrcaSlicer WASM engine (hub/slicer/engine).
+The browser and integration both slice with the OrcaSlicer WASM engine (hub/slicer/engine).
 Printers and AMS trays come from the bridge. A print goes through the app's own send (PRINT), so its busy check
 and G-code guard apply. The server runs only inside the app.
 """
@@ -526,11 +526,11 @@ class Handler(BaseHTTPRequestHandler):
         if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
             raise ValueError("Content-Type must be application/json.")
 
-    def json(self):
+    def json(self, limit=8192):
         length = content_length(self.headers)
         if length:  # a call without a body (the integration's) has no type
             self.require_json()
-        if length > 8192:
+        if length > limit:
             raise ValueError("Body too large.")
         body = json.loads(self.rfile.read(length) or b"{}")
         if not isinstance(body, dict):

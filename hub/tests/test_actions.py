@@ -99,17 +99,20 @@ def test_add_to_queue_any_needs_a_model_when_printers_differ(hub):
 def test_add_to_queue_needs_a_file(hub):
     status, body = act(hub, "add_to_queue", {})
     assert status == 400 and "required key not provided @ data['file']" in body["error"]
-    status, body = act(hub, "add_to_queue", {"file": "a.gcode.3mf", "slice_job_id": "a1b2c3d4e5f6"})  # the field is gone with druckwerk.slice
+    status, body = act(hub, "add_to_queue", {"file": "a.gcode.3mf", "slice_job_id": "a1b2c3d4e5f6"})
     assert status == 400 and "extra keys not allowed @ data['slice_job_id']" in body["error"]
 
 
-def test_the_slice_actions_and_tools_are_gone(hub):
-    assert act(hub, "slice", {})[0] == 404 and act(hub, "get_slice", {})[0] == 404
-    assert tool(hub, "druckwerk_slice", {})[0] == 404 and tool(hub, "druckwerk_get_slice_results", {})[0] == 404
-    got = manifest(hub)
-    names = {a["name"] for a in got["actions"]} | {t["name"] for t in got["llm"]["tools"]}
-    assert not [n for n in names if "slice" in n]
-    assert "slice_job" not in json.dumps(got) and "druckwerk.slice" not in json.dumps(got)
+def test_slice_is_admin_only_and_never_takes_print_options(hub):
+    args = {"printer": SERIAL, "file": "plate.3mf", "material": "PETG", "model_base64": "AAAA"}
+    assert tool(hub, "druckwerk_slice", args, USER)[0] == 403
+    assert act(hub, "slice", dict(args, auto_start=True), ADMIN)[0] == 400
+    assert tool(hub, "druckwerk_slice", dict(args, file="../plate.3mf"), ADMIN)[0] == 400
+    result = ok(tool(hub, "druckwerk_slice", args, ADMIN))
+    assert result["state"] == "slicing"
+    query = {"slice_id": result["slice_id"]}
+    assert ok(act(hub, "get_slice", query, ADMIN))["state"] in ("slicing", "failed")
+    assert tool(hub, "druckwerk_get_slice_results", query, USER)[0] == 403
 
 
 def test_access_rules_reach_the_caller_with_their_status(hub):

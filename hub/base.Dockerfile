@@ -62,8 +62,10 @@ RUN git init -q /src && cd /src && git fetch -q --depth 1 https://github.com/FFm
 FROM debian:trixie-slim AS qemu
 RUN apt-get update && apt-get install -y --no-install-recommends qemu-user-static && rm -rf /var/lib/apt/lists/*
 
+FROM node:22-bookworm-slim AS worker
 FROM debian:trixie-slim AS base
-RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pil ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=worker /usr/local/bin/node /usr/local/bin/node
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pil ca-certificates libstdc++6 && rm -rf /var/lib/apt/lists/*
 COPY --from=ffmpeg /out/bin/ffmpeg /usr/local/bin/ffmpeg
 
 # aarch64: run the x86_64 bridge and plugin under qemu in an x86_64 rootfs (COPY only, the Pi has no amd64 binfmt).

@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.67.0 (unreleased)
+
+- HA admins can slice a positioned 3MF through the integration and MCP. A single worker uses the bundled engine and sends the result to plate review.
+- The slice result includes estimates, warnings and a link path to the review.
+
 ## 3.66.0 (unreleased)
 
 - A queue job can keep its source model, the `.stl` or `.3mf` the slice came from, next to the sliced file, so a re-slice for another filament needs no model rebuilt from G-code. Job key `source_model` (the key `source` already holds the shown name of the sliced file).

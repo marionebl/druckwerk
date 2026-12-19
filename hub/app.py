@@ -27,6 +27,7 @@ import externals
 import files
 import filament
 from frames import Frames
+import headless
 import history
 from httplen import content_length
 import nozzles
@@ -195,6 +196,7 @@ class Drying:
 class App:
     def __init__(self, ha, data_dir, share, bridge, slicer, hostname_fn, port, clock=time.time,
                  trusted_ips=(), ui_dir=None):
+        self.slices = headless.Slices()
         self.ha, self.share, self.bridge, self.s = ha, share, bridge, slicer
         self.hostname_fn, self.port, self.clock, self.trusted_ips = hostname_fn, port, clock, set(trusted_ips)
         self.data_dir, self.ui_dir = data_dir, ui_dir
@@ -2354,8 +2356,18 @@ class App:
                 if act_as and self.access.role(c, serial) != "admin":
                     raise Forbidden("rule: only an admin of the printer can print directly; use the queue")
                 return self.sender.print_file(fields)
+
+            def slicing(slice_id=None, **fields):
+                if not self.access.is_global_admin(c):
+                    raise Forbidden("rule: only Home Assistant admins can slice on the hub")
+                if slice_id is not None:
+                    return self.slices.status(c.user_id, slice_id)
+                return self.slices.start(self, c, **fields)
+
             try:
-                result = run(m.group(1), h.json(), actions.Ops(call, self.media_dir, print_file))
+                name = m.group(1)
+                data = h.json(limit=512 << 10) if name in ("slice", "druckwerk_slice") else h.json()
+                result = run(name, data, actions.Ops(call, self.media_dir, print_file, slicing))
             except actions.ActionError as e:
                 raise HttpError(e.status, str(e))
             h.send(200, {"result": result})

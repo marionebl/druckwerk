@@ -8,7 +8,7 @@ COPY hub/bridge/server.py hub/bridge/camera.py hub/bridge/plugin.py hub/bridge/b
 COPY hub/slicer/server.py /srv/slicer_server.py
 COPY hub/slicer/pack.py /srv/
 COPY hub/externals.py hub/httplen.py /srv/
-COPY hub/hub.py /srv/
+COPY hub/hub.py hub/headless.py hub/headless.mjs /srv/
 COPY hub/ui/index.html hub/ui/style.css hub/ui/app.js hub/ui/api.js hub/ui/util.js hub/ui/feedback.js /srv/ui/
 COPY hub/ui/views /srv/ui/views
 COPY hub/ui/vendor/three.module.min.js hub/ui/vendor/mpegts.js hub/ui/vendor/snapdom.mjs /srv/ui/vendor/
