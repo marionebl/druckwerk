@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.67.1 (unreleased)
+
+- Sync the Home Assistant test contract with the new slicing actions and check both sets of fixtures together.
+
 ## 3.67.0 (unreleased)
 
 - HA admins can slice a positioned 3MF through the integration and MCP. A single worker uses the bundled engine and sends the result to plate review.

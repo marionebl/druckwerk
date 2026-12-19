@@ -349,3 +349,12 @@ def test_add_to_queue_takes_a_source_model(hub):
     assert job["source_model"].startswith("box_") and os.path.isfile(os.path.join(hub.s.SHARE, job["source_model"]))
     job = ok(tool(hub, "druckwerk_add_to_queue", {"file": "b.gcode.3mf", "target": SERIAL, "source_model": "box.stl"}))["job"]
     assert job["source_model"].endswith(".stl")
+
+
+def test_integration_and_hub_agree_on_action_contract():
+    with open(os.path.join(HERE, "..", "..", "tests", "golden", "contract.json")) as f:
+        integration = json.load(f)
+    with open(os.path.join(HERE, "fixtures", "contract_golden.json")) as f:
+        hub = json.load(f)
+    assert integration["services"] == hub["services"]
+    assert integration["llm_api"]["tools"] == hub["llm_tools"]
