@@ -38,7 +38,7 @@ RUN . /externals.env && mkdir /out && curl -fsSL -o /out/slicer_base64.cer "$CER
 
 # OrcaSlicer compiled to WebAssembly (Muon3D Slicer Engine, AGPL-3.0) for slicing in the browser, with the presets flattened
 # at build time. The output is the same on every arch, so it is built natively on the builder. Only /out/engine is used.
-FROM --platform=$BUILDPLATFORM node:22-bookworm AS engine
+FROM --platform=$BUILDPLATFORM node:25-bookworm AS engine
 COPY hub/slicer/engine/ /w/hub/slicer/engine/
 COPY hub/externals.py hub/externals.env /w/hub/
 RUN /w/hub/slicer/engine/build.sh /out
@@ -62,7 +62,7 @@ RUN git init -q /src && cd /src && git fetch -q --depth 1 https://github.com/FFm
 FROM debian:trixie-slim AS qemu
 RUN apt-get update && apt-get install -y --no-install-recommends qemu-user-static && rm -rf /var/lib/apt/lists/*
 
-FROM node:22-bookworm-slim AS worker
+FROM node:25-bookworm-slim AS worker
 FROM debian:trixie-slim AS base
 COPY --from=worker /usr/local/bin/node /usr/local/bin/node
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pil ca-certificates libstdc++6 && rm -rf /var/lib/apt/lists/*
