@@ -1547,6 +1547,23 @@ def check_plate_detect(page, base, ident, go):
     again; Detect stores what the camera sees. The line keeps its height."""
     if ident != "admin":
         return
+    if MOCKED:
+        fresh(page, f"{base}/?as={ident}#/printers/{P1S}")
+        plate = page.locator("#plate-clear")
+        plate.wait_for()
+        assert not plate.is_checked()
+        page.locator("#plate-detect").click()
+        filament = page.locator("#filament-ready")
+        filament.wait_for(timeout=5000)
+        start = page.get_by_role("button", name="Start “")
+        assert plate.is_checked() and not filament.is_checked() and start.is_disabled()
+        filament.check()
+        assert start.is_enabled()
+        plate.uncheck()
+        assert start.is_disabled()
+        page.evaluate("() => fetch('api/_mock/plan').then(r => r.ok)")
+        filament.wait_for(state="detached", timeout=10000)
+        assert not plate.is_checked() and start.is_disabled()
     page.evaluate("p => fetch('api/printers/%s/plate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ plate: p }) })" % H2S, "High Temp Plate")
     fresh(page, f"{base}/?as={ident}#/printers/{H2S}")
     page.wait_for_selector("#plate-set")

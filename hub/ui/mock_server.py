@@ -946,7 +946,11 @@ class H(BaseHTTPRequestHandler):
             manual = PRINTERS[r.group(1)].get("plate_manual")
             if not manual:
                 PRINTERS[r.group(1)]["plate"] = "Textured PEI Plate"
-            return ok({"plate": "Textured PEI Plate", "confidence": "high", "reason": "The plate is marked as a textured PEI plate.",
+            clear_since = None
+            if PRINTERS[r.group(1)]["status"] == "idle":
+                clear_since = NOW()
+                PLATES_OUT[r.group(1)] = {"state": "empty", "parts": [], "since": clear_since, "why": "The camera saw an empty plate."}
+            return ok({"plate": "Textured PEI Plate", "clear_since": clear_since, "confidence": "high", "reason": "The plate is marked as a textured PEI plate.",
                        "set": not manual, "image": "media-source://media_source/local/druckwerk/autostart-mock.jpg"})
         r = re.fullmatch(r"api/printers/([^/]+)/(start-next|start)", path)
         if r and m == "POST":
