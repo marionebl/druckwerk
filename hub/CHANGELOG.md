@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.68.0 (unreleased)
+
+- Detect selects the plate checkbox when the camera sees an empty plate. Confirm the filament separately before you start the next print.
+
 ## 3.67.1 (unreleased)
 
 - Sync the Home Assistant test contract with the new slicing actions and check both sets of fixtures together.

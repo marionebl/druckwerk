@@ -1859,13 +1859,14 @@ class App:
         check = self.autostart.plate_check(serial)
         if check["result"] == "error":
             raise RuntimeError(check["reason"])
+        clear_since = None
         if check["result"] == "empty":
             try:
-                self.plate_is_empty(serial, "the plate check found it empty")
+                clear_since = self.plate_is_empty(serial, "the plate check found it empty")["since"]
             except QueueError:
                 pass  # a print of ours is on it: the check cannot have seen an empty plate
         return {"plate": check["plate_type"], "confidence": check["plate_confidence"], "reason": check["plate_reason"],
-                "set": self.autostart.apply_plate(serial, check), "image": check["image"]}
+                "set": self.autostart.apply_plate(serial, check), "image": check["image"], "clear_since": clear_since}
 
     def post_printer_plate_clear(self, h, m, q, c):
         serial = m.group(1)

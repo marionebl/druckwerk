@@ -290,7 +290,7 @@ async function detail(ctx, root, serial) {
     clear(recent, historyCard(ctx, serial, hist));
     if (p) model.sync(p, hist);
   });
-  let camUrl = '', camOnline, last = '';
+  let camUrl = '', camOnline, last = '', confirmation = {};
   const poll = async () => {
     let ps, queue;
     try { [ps, queue] = await Promise.all([api.printers(), api.queue()]); } catch (e) { if (!last) clear(body, empty(e.message)); return; }
@@ -303,7 +303,12 @@ async function detail(ctx, root, serial) {
     if (p.camera_url !== camUrl || p.online !== camOnline || !p.online) { camUrl = p.camera_url; camOnline = p.online; clear(camHost, camera(p, true)); }
     const mine = queue.jobs.filter((j) => j.printer === serial || j.target === serial || (j.target === 'any' && j.model === p.model));
     const typing = document.activeElement?.dataset?.focus;  // the redraw replaces the input the person is typing in
-    draw(ctx, body, { camHost, model: model.box, recent }, p, mine, () => { last = ''; poll(); }, ps, queue.jobs, queue.plates);
+    const next = mine.find((j) => j.state === 'queued');
+    const job = next?.id;
+    const plate = queue.plates?.[serial];
+    if (job !== confirmation.job || !p.online || isPrinting(p) || p.start ||
+        (confirmation.since != null && (plate?.state !== 'empty' || plate.since !== confirmation.since || next?.placement?.leftovers?.length))) confirmation = { job };
+    draw(ctx, body, { camHost, model: model.box, recent, confirmation }, p, mine, () => { last = ''; return poll(); }, ps, queue.jobs, queue.plates);
     if (typing) body.querySelector(`[data-focus="${typing}"]`)?.focus();
     if (p.light != null) showLight(p.serial, lightOn(p));  // the camera's switch is drawn once, with the camera
   };
@@ -519,9 +524,8 @@ function dryCard(ctx, p, u, refresh) {
         }, 'danger', { 'data-act': 'dry-stop' }))));
 }
 
-const plateOk = new Set(); // survives the 5 s redraw
 const plateChosen = new Map(); // serial -> the plate a person chose for the start; survives the redraw
-function startNext(ctx, p, mine, refresh, printers) {
+function startNext(ctx, p, mine, refresh, printers, confirmation) {
   const next = mine.find((j) => j.state === 'queued');
   if (!next) return null; // nothing to start, so the plate check would only be noise
   const { lines, toggle, tag } = startLines(next, { ctx, printers, refresh });
@@ -535,20 +539,27 @@ function startNext(ctx, p, mine, refresh, printers) {
         if (await attempt(() => api.startNext(p.serial), 'Drying started')) refresh();
       }, 'primary', { disabled: isPrinting(p) }));
   }
-  const sure = h('input', { type: 'checkbox', id: 'plate-clear', checked: plateOk.has(p.serial) });
-  const sureText = plateSure(next, 'I removed the last print and the right filament is loaded.');
+  const detected = confirmation.since != null;
+  const sure = h('input', { type: 'checkbox', id: 'plate-clear', checked: !!confirmation.clear });
+  const filament = detected && h('input', { type: 'checkbox', id: 'filament-ready', checked: !!confirmation.filament });
+  const sureText = detected ? ['Plate is clear', 'The camera saw an empty plate.'] :
+    plateSure(next, 'I removed the last print and the right filament is loaded.');
   const steps = h('div');  // the steps of the start while the request runs
-  const ready = () => sure.checked && pick.ok() && !isPrinting(p);
+  const ready = () => !confirmation.pending && sure.checked && (!filament || filament.checked) && pick.ok() && !isPrinting(p);
   const pick = platePicker(next.bed, plateChosen.has(p.serial) ? plateChosen.get(p.serial) : p.plate, plateChosen.has(p.serial) ? !!plateChosen.get(p.serial) : p.plate_manual, () => { plateChosen.set(p.serial, pick.sel.value); go.disabled = !ready(); });
   const go = btn([icon('check', 18), `Start “${next.name || next.source}”`], async () => {
     if (!ready()) return;
     const stop = watchStart(p.serial, steps);
     const done = await attempt(async () => api.startNext(p.serial, await plateForStart(p.serial, pick.sel.value, p.plate_manual)), 'Starting the next job');
     stop();
-    if (done) { sure.checked = false; plateOk.delete(p.serial); plateChosen.delete(p.serial); refresh(); }
+    if (done) { sure.checked = confirmation.clear = confirmation.filament = false; confirmation.since = null; plateChosen.delete(p.serial); refresh(); }
   }, 'primary', { disabled: !ready() });
   sure.addEventListener('change', () => {
-    sure.checked ? plateOk.add(p.serial) : plateOk.delete(p.serial);
+    confirmation.clear = sure.checked;
+    go.disabled = !ready();
+  });
+  if (filament) filament.addEventListener('change', () => {
+    confirmation.filament = filament.checked;
     go.disabled = !ready();
   });
   return h('section', { class: 'card' }, h('h2', null, 'Start next print'),
@@ -556,33 +567,40 @@ function startNext(ctx, p, mine, refresh, printers) {
     h('div', { class: 'form' },
       field('Plate in the printer', pick.sel), pick.line,
       h('label', { class: 'check', 'data-plate-sure': '' }, sure, h('span', null, h('b', null, sureText[0]), h('br'), h('small', null, sureText[1]))),
+      filament && h('label', { class: 'check' }, filament, 'The right filament is loaded.'),
       go, steps,
       isPrinting(p) && h('small', null, 'The printer is busy.')));
 }
 
 // The plate in the printer. The camera tells it before every start; a plate chosen here overrides the camera until
 // "Camera" is chosen again. The line keeps its height with or without the select.
-function plateLine(ctx, p, refresh) {
+function plateLine(ctx, p, refresh, confirmation) {
   const sel = ctx.canManage(p.serial) && h('select', { id: 'plate-set', 'aria-label': 'Build plate' },
     h('option', { value: '', selected: !p.plate_manual }, 'Camera'), PLATES.map((x) => h('option', { value: x, selected: p.plate_manual && x === p.plate }, x)));
   if (sel) sel.addEventListener('change', async () => {
     if (await attempt(() => api.setPlate(p.serial, sel.value || null), sel.value ? 'Build plate saved' : 'The camera decides the build plate')) refresh();
   });
   // The camera can tell the plate; the button is always there so the line does not move while it works.
-  const detect = ctx.canManage(p.serial) && h('button', { class: 'btn', id: 'plate-detect' }, icon('camera', 16), 'Detect');
+  const detect = ctx.canManage(p.serial) && h('button', { class: 'btn', id: 'plate-detect', disabled: !!confirmation.pending }, icon('camera', 16), 'Detect');
   if (detect) detect.addEventListener('click', async () => {
-    detect.disabled = true;
+    detect.disabled = confirmation.pending = true;
+    confirmation.clear = confirmation.filament = false;
+    confirmation.since = null;
+    await refresh();
     const r = await attempt(() => api.detectPlate(p.serial));
-    detect.disabled = false;
+    confirmation.pending = false;
+    confirmation.since = r?.clear_since;
+    confirmation.clear = confirmation.since != null;
+    refresh();
     if (!r) return;
-    if (r.set) { toast('Detected ' + r.plate, 'ok'); refresh(); } else if (p.plate_manual && r.confidence === 'high') toast('The camera sees the ' + r.plate + '; the plate is set by hand.', 'ok');
+    if (r.set) toast('Detected ' + r.plate, 'ok'); else if (p.plate_manual && r.confidence === 'high') toast('The camera sees the ' + r.plate + '; the plate is set by hand.', 'ok');
     else toast('Not sure: ' + r.reason, 'error');
   });
   const text = 'Build plate: ' + (p.plate || 'Not set') + (p.plate_manual ? ' · by hand' : p.plate ? ' · camera' : '');
   return h('div', { class: 'row plate-line' }, h('small', { class: 'muted', id: 'plate-installed' }, icon('layers', 16), text), sel, detect);
 }
 
-function draw(ctx, body, { camHost, model, recent }, p, mine, refresh, printers, jobs, plates) {
+function draw(ctx, body, { camHost, model, recent, confirmation }, p, mine, refresh, printers, jobs, plates) {
   const waiting = mine.filter((j) => j.state === 'queued');
   const queueCard = h('section', { class: 'card' }, h('div', { class: 'row between' }, h('h2', { style: 'margin:0' }, 'Queue'), h('a', { href: '#/queue' }, 'Open queue')),
     mine.length ? h('div', { class: 'stale-host' }, staleNote(), h('ol', { class: 'tl-list' }, mine.map((j) => {
@@ -594,11 +612,11 @@ function draw(ctx, body, { camHost, model, recent }, p, mine, refresh, printers,
     h('div', { class: 'page-head' }, h('div', null, h('h1', null, p.name), h('div', { class: 'sub' }, `${p.model} · ${p.serial.slice(0, 4)}…${p.serial.slice(-3)}`)), statusPill(p)),
     h('div', { class: 'stack', style: 'margin-bottom:16px' }, hmsBanners(p.hms, ctx.canManage(p.serial) && p.online ? (m, a, el) => hmsAct(p, m, a, el, refresh) : null)),
     h('div', { class: 'cols' },
-      h('div', { class: 'stack' }, camHost, jobCard(ctx, p, refresh), model, ctx.canManage(p.serial) && startNext(ctx, p, mine, refresh, printers)),
+      h('div', { class: 'stack' }, camHost, jobCard(ctx, p, refresh), model, ctx.canManage(p.serial) && startNext(ctx, p, mine, refresh, printers, confirmation)),
       h('div', { class: 'stack' },
         h('section', { class: 'card' }, h('h2', null, 'Temperatures'), p.online ? temps(p) : h('p', { class: 'muted' }, p.online === null ? 'Connecting to the printer…' : 'No data while offline.'),
           p.nozzle && h('small', { class: 'muted', id: 'nozzle-installed', style: 'display:block;margin-top:8px' }, 'Installed nozzle: ' + nozzleName(p.nozzle)),
-          plateLine(ctx, p, refresh),
+          plateLine(ctx, p, refresh, confirmation),
           p.online && p.light != null && h('div', { class: 'row between', style: 'margin-top:12px' }, h('span', null, 'Chamber light'), lightButton(p))),
         (p.ams?.length || p.external) && h('section', { class: 'card' }, h('h2', null, 'Filament'), filament(p)),
         (p.drying || []).map((u) => dryCard(ctx, p, u, refresh)),

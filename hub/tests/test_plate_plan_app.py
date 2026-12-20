@@ -101,12 +101,17 @@ def test_only_an_admin_of_the_printer_says_the_plate_is_clear(hub):
 
 def test_the_detect_route_resets_the_plate_when_the_camera_sees_it_empty(hub):
     hub.app.plates.set_state(SERIAL, "parts", "x", [{"job_id": "x", "name": "x", "hull": [[1, 1], [9, 1], [9, 9]], "z": 4}])
-    model_says(hub, "not_empty")
-    assert hub.req("POST", "/api/printers/%s/plate/detect" % SERIAL, {}, user=ADMIN)[0] == 200
-    assert hub.app.plates.plate(SERIAL)["state"] == "parts"
+    url = "/api/printers/%s/plate/detect" % SERIAL
+    for result in ("not_empty", "unsure"):
+        model_says(hub, result)
+        status, response = hub.req("POST", url, {}, user=ADMIN)
+        assert status == 200 and response["clear_since"] is None
+        assert hub.app.plates.plate(SERIAL)["state"] == "parts"
     model_says(hub, "empty")
-    assert hub.req("POST", "/api/printers/%s/plate/detect" % SERIAL, {}, user=ADMIN)[0] == 200
-    assert hub.app.plates.plate(SERIAL)["state"] == "empty"
+    status, response = hub.req("POST", url, {}, user=ADMIN)
+    plate = hub.app.plates.plate(SERIAL)
+    assert status == 200 and response["clear_since"] == plate["since"]
+    assert plate["state"] == "empty"
 
 
 def test_a_print_that_druckwerk_did_not_start_makes_the_plate_unknown(hub):
