@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.69.0 (unreleased)
+
+- The installed nozzle comes from the printer's own status, not from the sensors of the vendor's Home Assistant integration. The nozzle check at a start, nozzle requests and the nozzle library work without that integration.
+
 ## 3.68.0 (unreleased)
 
 - Detect selects the plate checkbox when the camera sees an empty plate. Confirm the filament separately before you start the next print.

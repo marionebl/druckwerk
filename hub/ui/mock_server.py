@@ -1132,7 +1132,7 @@ class H(BaseHTTPRequestHandler):
         if path == "api/_mock/nozzles":  # ?serial=..&d=0.4,0.6: the owner's library of a printer (hardened steel)
             PRINTERS[q["serial"][0]]["nozzles"] = [{"diameter": d, "type": "hardened_steel"} for d in q["d"][0].split(",") if d]
             return ok(PRINTERS[q["serial"][0]]["nozzles"])
-        if path == "api/_mock/installed":  # ?serial=..&d=0.4&type=..: what the printer's sensors report
+        if path == "api/_mock/installed":  # ?serial=..&d=0.4&type=..: what the printer reports
             PRINTERS[q["serial"][0]]["nozzle"] = {"diameter": q["d"][0], "type": (q.get("type") or [""])[0]}
             return ok(PRINTERS[q["serial"][0]]["nozzle"])
         if path == "api/_mock/settle":  # ?kind=nozzle|load: the change happened, so its requests close

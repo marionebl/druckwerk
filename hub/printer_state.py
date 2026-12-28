@@ -5,6 +5,7 @@ const.py): only the mappings the app needs, not its text tables. `view()` is pur
 """
 import datetime
 import math
+import re
 
 GCODE_STATES = {"failed", "finish", "idle", "init", "offline", "pause", "prepare", "running", "slicing"}
 ACTIVE_STATES = ("RUNNING", "PAUSE", "PREPARE")  # a finish time only means something then
@@ -23,6 +24,8 @@ HMS_NOT_AN_ERROR = {"0C00_0300_0003_000B"}  # "inspecting the first layer"
 HMS_WIKI = "https://wiki.bambulab.com/en/hms/home"
 EXTERNAL_SLOTS = ("255", "254")  # vir_slot ids of the external spools
 UNIT_IDS = tuple(range(0, 4)) + tuple(range(128, 136))  # AMS and AMS HT; rack units have no slot numbering we use
+NOZZLE_CODE, NOZZLE_WORDS = re.compile(r"[A-Z]{2}\d\d"), re.compile(r"[a-z]+(_[a-z]+)*")
+NOZZLE_MATERIALS = {"00": "stainless_steel", "01": "hardened_steel", "05": "tungsten_carbide"}
 SPOOL, STEADY, LEGACY_MAX = 0x01, 0x08, 3  # tray `state` bit flags
 
 
@@ -111,6 +114,32 @@ def _nozzle(p):
             return _word(entry["temp"])
     cur, tgt = num(p.get("nozzle_temper")), num(p.get("nozzle_target_temper"))
     return (None if cur is None else round(cur)), (None if tgt is None else round(tgt))
+
+
+def nozzle_type(v):
+    """"HS01" (H2 series) and "hardened_steel" (older) as words: the 2nd letter is the flow, the digits are the material."""
+    v = str(v or "")
+    if not NOZZLE_CODE.fullmatch(v):
+        return v if NOZZLE_WORDS.fullmatch(v) else ""
+    if v[1] == "U":
+        return "tpu_high_flow"
+    material = NOZZLE_MATERIALS.get(v[2:])
+    return ("high_flow_" if v[1] in "HE" else "") + material if material else ""
+
+
+def installed_nozzle(p):
+    """{"diameter": "0.4", "type": "hardened_steel"} of the active nozzle, or None when the printer does not say its size."""
+    entry, info = {}, _dig(p, "device", "nozzle", "info")
+    if info and isinstance(info, list):
+        state = _int(_dig(p, "device", "extruder", "state"))
+        active = state >> 4 & 0xF if state is not None else 0
+        entry = next((e for e in info if isinstance(e, dict) and _int(e.get("id", 0)) == active), None)
+        if entry is None:  # two nozzles, and the printer is switching between them
+            return None
+    size = num(entry.get("diameter")) or num(p.get("nozzle_diameter"))
+    if not size:
+        return None
+    return {"diameter": "%g" % size, "type": nozzle_type(entry.get("type") or p.get("nozzle_type"))}
 
 
 def _bed(p):
@@ -206,6 +235,7 @@ def view(p, now):
         "prepare_percent": num(p.get("gcode_file_prepare_percent"), int),  # the printer's download of the plate
         "layer": num(p.get("layer_num"), int), "total_layers": num(p.get("total_layer_num"), int),
         "nozzle_temp": nozzle[0], "nozzle_target": nozzle[1], "bed_temp": bed[0], "bed_target": bed[1], "chamber_temp": _chamber(p),
+        "nozzle": installed_nozzle(p),
         "task_name": str(p.get("subtask_name") or "") or None,
         "active_tray": active_tray(p, units, ext), "ams": units, "external": ext, "hms": hms(p),
         "skipped_objects": sorted(i for i in p.get("s_obj") or [] if isinstance(i, int) and not isinstance(i, bool)),

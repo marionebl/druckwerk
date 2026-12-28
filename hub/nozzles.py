@@ -1,21 +1,8 @@
-"""Nozzles: what is installed (read live from the vendor integration's sensors) and requests to change it."""
+"""Nozzles: the owner's library and requests to change the one in the printer (hub/printer_state.py reads what is installed)."""
 import os
 import threading
 
 from queue_registry import read_json, write_json
-
-
-def installed(states, prefix):
-    """{"diameter": "0.4", "type": "hardened_steel"} from the printer's nozzle sensors, or None when the size is unknown."""
-    def read(key):
-        s = (states.get("sensor.%s_nozzle_%s" % (prefix, key)) or {}).get("state")
-        return None if s in (None, "", "unknown", "unavailable") else str(s)
-    size = read("size")
-    try:
-        size = "%g" % float(size)  # "0.40" and "0.4" are one size
-    except (TypeError, ValueError):
-        return None
-    return {"diameter": size, "type": read("type") or ""}
 
 
 def library(printer, now):
@@ -63,8 +50,9 @@ class NozzleRequests:
 
     def settle(self, now_of):
         """Close the requests whose nozzle the printer now has; now_of(serial) is its installed nozzle or None."""
+        now = {serial: now_of(serial) for serial in {r["printer"] for r in list(self.items)}}  # may ask the bridge: not under the lock
         with self.lock:
-            left = [r for r in self.items if not matches(now_of(r["printer"]), r["diameter"], r["type"])]
+            left = [r for r in self.items if not matches(now.get(r["printer"]), r["diameter"], r["type"])]
             if len(left) != len(self.items):
                 self.items = left
                 write_json(self.path, self.items)
