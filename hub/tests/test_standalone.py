@@ -16,7 +16,7 @@ VENDOR_VALUES = {"print_status": "finish", "current_stage": "idle", "print_progr
                  "end_time": "unknown", "current_layer": 831, "total_layer_count": 831, "nozzle_temperature": 29,
                  "nozzle_target_temperature": 0, "bed_temperature": 25, "bed_target_temperature": 0, "chamber_temperature": 26,
                  "active_tray": "none", "task_name": "vase_21cm_2026-11-26_h2s_good_arc", "hms_errors": "off", "online": "on",
-                 "humidity_index": 1, "ams_temperature": 62.0}
+                 "humidity_index": 1, "ams_temperature": 62.0, "nozzle_size": 0.4, "nozzle_type": "hardened_steel"}
 
 
 def bridge_drying_units(status):
@@ -69,7 +69,8 @@ def test_the_bridge_values_equal_the_vendor_integrations_for_the_same_moment(bar
         "remaining_min": round(v["remaining_time"] * 60), "layer": v["current_layer"], "total_layers": v["total_layer_count"],
         "nozzle_temp": v["nozzle_temperature"], "nozzle_target": v["nozzle_target_temperature"],
         "bed_temp": v["bed_temperature"], "bed_target": v["bed_target_temperature"], "task_name": v["task_name"],
-        "online": v["online"] == "on", "hms": [], "end_time": None, "active_tray": None}
+        "online": v["online"] == "on", "hms": [], "end_time": None, "active_tray": None,
+        "nozzle": {"diameter": str(v["nozzle_size"]), "type": v["nozzle_type"]}}
     assert {k: p[k] for k in same} == same
     assert (p["hms"] == []) == (v["hms_errors"] == "off")
     assert p["ams"][0]["humidity_index"] == v["humidity_index"] and p["ams"][0]["temp"] == v["ams_temperature"]

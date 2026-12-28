@@ -75,6 +75,21 @@ async def test_without_a_vendor_device_the_integration_registers_its_own_from_th
     assert hass.states.get("button.lab_start_cloud_print") is not None  # named after the printer, as with a vendor device
 
 
+async def test_the_entities_keep_their_ids_when_the_vendor_integration_is_removed(hass, app, vendor_device):
+    entry = await setup_entry(hass)
+    before = {uid: (e.entity_id, e.id) for uid, e in registered(hass, entry).items()}
+    await hass.config_entries.async_remove(vendor_device.config_entry_id)
+    await hass.async_block_till_done()
+    assert dr.async_get(hass).async_get(vendor_device.id) is None
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    after = registered(hass, entry)
+    assert {uid: (e.entity_id, e.id) for uid, e in after.items()} == before
+    dev = next(iter(dr.async_get(hass).async_get_devices(identifiers={("druckwerk", SERIAL)})))
+    assert {e.device_id for e in after.values()} == {dev.id}
+    assert hass.states.get(BUTTON) is not None
+
+
 async def test_a_new_descriptor_appears_without_a_reload_and_an_unknown_platform_is_skipped(hass, app, vendor_device):
     entry = await setup_entry(hass)
     runtime = entry.runtime_data

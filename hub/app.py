@@ -455,16 +455,12 @@ class App:
     def entity(self, p, key):
         return "sensor.%s_%s" % (p["prefix"], SENSORS[key])
 
-    def installed_nozzle(self, p):
-        """The nozzle in the printer ({"diameter", "type"}), read from its sensors every time; None when they cannot say."""
-        try:
-            return nozzles.installed(self.ha.states(), p["prefix"])
-        except HAError:
-            return None
+    def installed_nozzle(self, serial):
+        """The nozzle in the printer ({"diameter", "type"}) as it reports it; None when the bridge cannot say."""
+        return (self.printer_status(serial) or {}).get("nozzle")
 
     def installed_diameter(self, serial):
-        p = self.registry.get(serial)
-        now = p and self.installed_nozzle(p)
+        now = self.installed_nozzle(serial)
         return now["diameter"] if now else None
 
     def bridge_print(self, serial):
@@ -604,7 +600,7 @@ class App:
         tray = b.get("active_tray")
         job = next((j for j in self.queue.jobs if j.get("printer") == serial and j["state"] in ("sending", "starting", "printing")), None)
         start, start_job = self.start_steps(serial, v, job)
-        now = self.installed_nozzle(p)
+        now = b.get("nozzle")
         return {
             "serial": serial, "name": p["name"], "model": p["model"], "role": role,
             "online": online,
@@ -2029,12 +2025,7 @@ class App:
             active = {j["id"] for j in self.queue.jobs if j["state"] in WAITING}
         self.loads.drop_jobs(active)
         self.nozzle_requests.drop_jobs(active)
-        try:
-            states = self.ha.states()
-            prefix = {p["serial"]: p["prefix"] for p in self.registry.all()}
-            self.nozzle_requests.settle(lambda serial: nozzles.installed(states, prefix.get(serial, "")))
-        except HAError as e:  # the lists need no Home Assistant
-            log("nozzle requests: %s" % e)
+        self.nozzle_requests.settle(self.installed_nozzle)
         for serial in {r["printer"] for r in list(self.loads.items)}:
             account = (self.registry.get(serial) or {}).get("account")
             try:
@@ -2120,7 +2111,7 @@ class App:
             raise ValueError("note must be text of at most 200 characters")
         p = self.printer_access(c, serial)
         job = self.request_job(c, b, serial)
-        if nozzles.matches(self.installed_nozzle(p), diameter, type_):
+        if nozzles.matches(self.installed_nozzle(serial), diameter, type_):
             raise HttpError(409, "this nozzle is already in that printer")
         same = (serial, diameter, type_)  # another job already asked for this nozzle: the owner was told
         told = any((r["printer"], r["diameter"], r["type"]) == same for r in self.nozzle_requests.items)

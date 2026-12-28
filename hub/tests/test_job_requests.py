@@ -1,9 +1,7 @@
 """A nozzle or spool change is requested for a queue entry; the entry is blocked until the change happened."""
 import pytest
 
-from hubfakes import ADMIN, OTHER, SERIAL, USER, st
-
-SIZE = "sensor.lab_h2s_nozzle_size"
+from hubfakes import ADMIN, OTHER, SERIAL, USER
 
 
 @pytest.fixture
@@ -11,7 +9,7 @@ def hub(hub):
     hub.setup_printers()
     hub.grant(USER, SERIAL)
     hub.spool = hub.cloud_spool(brand="Acme", type="PLA", name="PLA Basic", colour="FF0000")
-    hub.ha.s[SIZE] = st("0.4", unit_of_measurement="mm")
+    hub.set_print(nozzle_diameter="0.4")
     hub.job = hub.queue_job(user=USER)
     return hub
 
@@ -65,7 +63,7 @@ def test_the_next_job_starts_past_a_blocked_one(hub):
 
 def test_the_change_unblocks_the_job(hub):
     ask_nozzle(hub)
-    hub.ha.s[SIZE] = st("0.6")
+    hub.set_print(nozzle_diameter="0.6")
     assert queued(hub)["requests"] == [] and start_job(hub)[0] == 200  # the queue read closes it, then the start goes through
 
 
