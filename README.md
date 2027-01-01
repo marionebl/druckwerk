@@ -102,16 +102,17 @@ Before anything is sent, `druckwerk.print_file` and the Start button check the f
 ```
 sudo apt-get install libturbojpeg ffmpeg   # JPEG encoding in the camera tests
 pip install -r requirements-test.txt
+(cd hub/server && cargo build && cargo test)   # bridge server (Rust 1.91 or later)
 pytest tests                      # integration (Python 3.14)
 pytest hub/slicer                 # slicer server (browser G-code upload, print, engine files)
-(cd hub/bridge/tests && pytest)   # bridge server and plugin download
+(cd hub/bridge/tests && pytest)   # bridge server end to end, needs the cargo build
 pytest -p no:homeassistant -p no:socket hub/queue/tests hub/tests
 ```
 
 ## Druckwerk app
 
 `hub/` is the one app to install: it runs the cloud bridge, the browser slicer's server side (`hub/slicer/`: engine files, G-code storage, print)
-and the bridge build (done in the image build, `hub/bridge/`). Prebuilt images for aarch64 and amd64 are on ghcr.io, so nothing is built on the Pi.
+and the bridge build (done in the image build, `hub/bridge/`). The bridge server itself is Rust (`hub/server/`). Prebuilt images for aarch64 and amd64 are on ghcr.io, so nothing is built on the Pi.
 
 1. In Home Assistant: Settings, Apps, App store, menu, Repositories, add `https://github.com/marionebl/druckwerk`.
 2. Install "Druckwerk" and start it. "Druckwerk" appears in the sidebar: log in to your printer cloud account(s) under setup, slice and print from the main page.
@@ -121,7 +122,7 @@ On amd64 the bridge and the vendor plugin run natively, on aarch64 under `qemu-x
 
 The History view shows every print on a timeline, read from the printer cloud (the source of truth) and matched to the Druckwerk job that started it. HA admins and printer owners see all prints and filter by user; other users see only their own. Prints started at the slicer or the printer have no user. Each print shows the camera's last frame from before or at its end; it is the thumbnail when the print has no plate image. The app keeps the 20 newest cloud files (up to 500 MB) and removes the files of cancelled, rejected and old jobs; a failed job keeps its file for a retry. See `hub/API.md`. The Home Assistant backup of the app leaves out the slicer jobs and the fetched cloud files (`backup_exclude` in `hub/config.yaml`).
 
-The image does not contain the printer vendor's proprietary network plugin. At app start `hub/bridge/plugin.py` downloads it from the vendor's CDN to your device (`/data/plugin/<version>/`), checks its SHA-256 against the value pinned in the repository and installs only the five libraries the bridge loads. Until that has succeeded, `GET /api/health` on the bridge reports `plugin.state` `downloading` or `failed` (with the error and the next retry; retries back off up to 10 minutes) and no login daemon is started. By using the app you download that plugin from the vendor under its terms. The bridge is built from [boo-cloud](https://github.com/estampo/boo-cloud) (MIT, notice in `/usr/share/licenses/boo-cloud/` in the image) plus a patch (`hub/bridge/bridge.patch`); the printer certificate comes from the vendor's AGPL slicer repository. All vendor-owned names, URLs and identifiers are collected in `hub/externals.py`. `hub/tests/no_vendor_libs.sh` (run by `hub/tests/image_test.sh` and CI) fails if a vendor library is found in the image.
+The image does not contain the printer vendor's proprietary network plugin. At app start the bridge (`hub/server/src/bridge/plugin.rs`) downloads it from the vendor's CDN to your device (`/data/plugin/<version>/`), checks its SHA-256 against the value pinned in the repository and installs only the five libraries the bridge loads. Until that has succeeded, `GET /api/health` on the bridge reports `plugin.state` `downloading` or `failed` (with the error and the next retry; retries back off up to 10 minutes) and no login daemon is started. By using the app you download that plugin from the vendor under its terms. The bridge is built from [boo-cloud](https://github.com/estampo/boo-cloud) (MIT, notice in `/usr/share/licenses/boo-cloud/` in the image) plus a patch (`hub/bridge/bridge.patch`); the printer certificate comes from the vendor's AGPL slicer repository. All vendor-owned names, URLs and identifiers are collected in `hub/externals.py` (the Rust part keeps a tested copy in `hub/server/src/externals.rs`). `hub/tests/no_vendor_libs.sh` (run by `hub/tests/image_test.sh` and CI) fails if a vendor library is found in the image.
 Ingress serves the slicer UI; the bridge page and API are proxied under `api/bridge/`. The bridge also answers on port 8098 inside the Home Assistant network, but only the live camera stream and the health check for other clients; everything else is for the app on loopback.
 The web UI has the feedback button (purple, bottom right, or key F): click an element, write a message and send. It adds an item with the context and a screenshot to the to-do list `todo.feedback` (`POST api/feedback`; the item names the sender, 10 items per user and hour). In the Access view, "Create switch" makes an `input_boolean` helper for the chosen user and printer and puts it in the condition field (`POST api/ha/switches`, HA admins). Both routes are in `hub/API.md`.
 Shared queue: another Druckwerk install (a peer) can send jobs to your printer and cancel or move its own jobs, with no Home Assistant access between the two installs. Both talk through your private plates repo on GitHub. In the Access view add the peer (its pairing code is shown once; give it to the peer's admin), then add a grant for the peer on the printer. The app writes the printer's queue to `printers/<serial>/state.json` in that repo. Protocol and routes: `hub/SHARED_QUEUE.md`, `hub/API.md`.

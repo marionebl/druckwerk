@@ -1,5 +1,5 @@
 #!/bin/sh
-# Usage: bridge.sh <credentials.toml> <port> | --check | camera <live|snapshot>. server.py sets HOME to the account's home dir (with the cert).
+# Usage: bridge.sh <credentials.toml> <port> | --check | camera <live|snapshot>. The bridge sets HOME to the account's home dir (with the cert).
 . "$(dirname "$0")/externals.env"
 if [ -d /amd64 ]; then
   # aarch64: x86_64 rootfs under qemu. The plugin dlopen()s its libs by bare name, so point the guest loader at /usr/lib

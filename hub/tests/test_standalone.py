@@ -1,5 +1,4 @@
 """Druckwerk without the vendor's Home Assistant integration: printers, state, queue and cover come from the bridge alone."""
-import importlib.util
 import json
 import os
 import re
@@ -11,6 +10,7 @@ import pytest
 from hubfakes import ADMIN, GCODE, HERE, REPO, SERIAL, FakeBridge, Hub, make_3mf, task
 
 LIVE = json.load(open(os.path.join(HERE, "fixtures", "h2s_finished_status.json")))["print"]
+DRYING = json.load(open(os.path.join(HERE, "fixtures", "h2s_finished_drying.json")))  # the bridge's answer for LIVE (bridge/drying.rs)
 # The vendor integration's values for the same printer at the same moment (sensor.<prefix>_*, live 2026-11-27 18:10 UTC).
 VENDOR_VALUES = {"print_status": "finish", "current_stage": "idle", "print_progress": 100, "remaining_time": 0.0,  # hours
                  "end_time": "unknown", "current_layer": 831, "total_layer_count": 831, "nozzle_temperature": 29,
@@ -19,21 +19,12 @@ VENDOR_VALUES = {"print_status": "finish", "current_stage": "idle", "print_progr
                  "humidity_index": 1, "ams_temperature": 62.0, "nozzle_size": 0.4, "nozzle_type": "hardened_steel"}
 
 
-def bridge_drying_units(status):
-    """The bridge's own answer for GET /api/drying/<serial>, computed by its real code."""
-    os.environ.setdefault("DW_DATA", "/tmp/dw-standalone-test")
-    spec = importlib.util.spec_from_file_location("bridge_server", os.path.join(REPO, "hub", "bridge", "server.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.drying_units({"print": status})
-
-
 @pytest.fixture
 def bare(tmp_path):
     """Home Assistant without the vendor integration (no devices, no entities of it), a bridge that reports the live H2S."""
     h = Hub(tmp_path, vendor=False)
     FakeBridge.status = {SERIAL: LIVE}
-    FakeBridge.drying = bridge_drying_units(LIVE)
+    FakeBridge.drying = DRYING
     yield h
     h.server.shutdown()
     h.bridge.shutdown()

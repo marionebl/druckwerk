@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Druckwerk bridge</title>
+<style>body{font:16px system-ui,sans-serif;max-width:36rem;margin:2rem auto;padding:0 1rem}
+input{width:100%;box-sizing:border-box;padding:.5rem;margin:.5rem 0}button{padding:.5rem 1rem}
+li{margin:.5rem 0}</style></head>
+<body><h1>Druckwerk bridge</h1>
+<h2>Accounts</h2>
+<ul id="accounts"></ul>
+<h2>Add account</h2>
+<form id="login"><input id="email" type="email" placeholder="Account email" autocomplete="username" required>
+<input id="password" type="password" placeholder="Password" autocomplete="current-password" required>
+<button>Log in</button></form>
+<form id="codeform" hidden><label id="codelabel"></label><input id="code" autocomplete="one-time-code" required>
+<button>Send code</button></form>
+<p id="message"></p>
+<script>
+const $ = id => document.getElementById(id);
+let pendingEmail = null;
+async function call(path, method, body) {
+  const r = await fetch(path, {method, body: body && JSON.stringify(body)});
+  return [r.ok, await r.json()];
+}
+async function refresh() {
+  const [, h] = await call("api/health", "GET");
+  const [, p] = await call("api/printers", "GET");
+  const ul = $("accounts");
+  ul.replaceChildren();
+  if (!h.accounts.length) ul.textContent = "No accounts yet.";
+  for (const a of h.accounts) {  // textContent only: emails and printer names are not trusted HTML
+    const names = p.filter(x => x.account === a.id).map(x => x.name || x.serial).join(", ") || "no printers";
+    const li = document.createElement("li");
+    li.textContent = a.email + ", printers: " + names + ", daemon " + (a.daemon.running ? "running" : "stopped") + " ";
+    const b = document.createElement("button");
+    b.textContent = "Remove";
+    b.onclick = async () => { if (confirm("Remove " + a.email + "?")) handle(await call("api/accounts/" + a.id, "DELETE")); };
+    li.append(b);
+    ul.append(li);
+  }
+}
+function handle([ok, d]) {
+  $("message").textContent = ok ? "" : d.error;
+  if (ok && d.state) {
+    $("codeform").hidden = d.state === "done";
+    $("codelabel").textContent = d.state === "need_tfa" ? "Two-factor code" : "Code from the email the cloud sent you";
+    $("code").value = "";
+  }
+  refresh();
+}
+$("login").onsubmit = async e => { e.preventDefault();
+  pendingEmail = $("email").value;
+  handle(await call("api/login/start", "POST", {email: pendingEmail, password: $("password").value}));
+  $("password").value = ""; };
+$("codeform").onsubmit = async e => { e.preventDefault();
+  handle(await call("api/login/code", "POST", {code: $("code").value, email: pendingEmail})); };
+refresh();
+</script></body></html>

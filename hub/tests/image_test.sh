@@ -36,7 +36,7 @@ for _ in $(seq 300); do curl -fs $BRIDGE/api/health | grep -q '"state": "ready"'
 echo "bridge health: $(curl -fsS $BRIDGE/api/health)"
 curl -fsS $BRIDGE/api/health | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["plugin"]["state"]=="ready" and d["plugin"]["error"] is None,d'
 docker exec $IMG /opt/bridge/bridge.sh --check
-# The slim ffmpeg must do what server.py asks of it: H.264 to a JPEG still, H.264 to MPEG-TS (copy), MPEG-TS to a JPEG still.
+# The slim ffmpeg must do what the bridge asks of it: H.264 to a JPEG still, H.264 to MPEG-TS (copy), MPEG-TS to a JPEG still.
 SAMPLE=$HERE/fixtures/sample.h264
 docker exec -i $IMG ffmpeg -loglevel error -f h264 -i - -frames:v 1 -f image2 -c:v mjpeg - < "$SAMPLE" | head -c2 | xxd -p | grep -qx ffd8 \
   || { echo "FAIL: ffmpeg gave no JPEG from H.264" >&2; exit 1; }
@@ -114,3 +114,7 @@ echo "$BAD" | python3 -c 'import json,sys;d=json.load(sys.stdin);p=d["plugin"];a
 LEFT=$(docker exec $IMG-bad sh -c "find / /data -xdev $expr")
 [ -z "$LEFT" ] || { echo "FAIL: wrong hash but files installed: $LEFT" >&2; exit 1; }
 echo "wrong hash: nothing installed"
+# TLS with the program's own root certificates: an https download must get as far as the hash check.
+TLS=$(docker run --rm -e DW_PLUGIN_URL="$CERT_URL" -e DW_PLUGIN_SHA256=0 $IMG timeout 15 druckwerk bridge 2>&1 || true)
+grep -q "SHA-256 mismatch" <<<"$TLS" || { echo "FAIL: https download: $TLS" >&2; exit 1; }
+echo "https download: ok"

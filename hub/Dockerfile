@@ -2,9 +2,17 @@
 # docker build -f hub/Dockerfile --build-arg BASE=<base image> . ; hub/tests/build_image.sh builds the base first.
 ARG BASE=druckwerk-base:local
 
+# The server program. Trixie like the base image, so the C library matches.
+FROM rust:1.100-slim-trixie AS server
+WORKDIR /src
+COPY hub/server/Cargo.toml hub/server/Cargo.lock ./
+COPY hub/server/src ./src
+RUN cargo build --release --locked
+
 # One stage collects the app files, so the app is a single layer on top of the base.
 FROM scratch AS app
-COPY hub/bridge/server.py hub/bridge/camera.py hub/bridge/plugin.py hub/bridge/bridge.sh hub/externals.py hub/externals.env hub/httplen.py /opt/bridge/
+COPY --from=server /src/target/release/druckwerk /usr/local/bin/
+COPY hub/bridge/bridge.sh hub/externals.env /opt/bridge/
 COPY hub/slicer/server.py /srv/slicer_server.py
 COPY hub/slicer/pack.py /srv/
 COPY hub/externals.py hub/httplen.py /srv/

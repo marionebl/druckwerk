@@ -12,12 +12,17 @@ The status is idle: sequence_id and t_utc change only when a pushall command arr
   MOCK_SLOW=<seconds>  a /print for slow.gcode.3mf takes this long
   MOCK_LIVE_MINT_FAIL=<file>  while the file exists, the next camera URL mint answers the callback timeout and deletes it
   MOCK_LIVE_DROP=<file>  when the file exists, the running live stream of the serial in it ends, as when the cloud tunnel drops
+  MOCK_WORKER=<Python code>  the camera worker runs this instead
+  MOCK_PRINTER=<folder>  the printer behind the MQTT connection. The daemon connects to the port in the file "mqtt" and never reads,
+    "state" holds its gcode_state, a /print or /command that finds "hang-print" or "hang-command" deletes it and does not answer,
+    and "events" gets one line per start, status, pushall and print
 `mock_daemon.py camera <live|snapshot>` is the camera worker: it reads the URL from stdin and writes the header line and the body
 to stdout. Both processes record events in $HOME/mock_live_log (GET /live-log). The daemon's own /live and /snapshot routes
 answer 404 and record "daemon-live" and "daemon-snapshot": nothing should ask for them any more."""
 import base64
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -95,8 +100,32 @@ def events():
         return [row[:2] for row in map(json.loads, f)]
 
 
+def printer(name, default=""):
+    """A file of the MOCK_PRINTER folder."""
+    try:
+        with open(os.path.join(os.environ["MOCK_PRINTER"], name)) as f:
+            return f.read()
+    except (KeyError, OSError):
+        return default
+
+
+def event(name):
+    if "MOCK_PRINTER" in os.environ:
+        with open(os.path.join(os.environ["MOCK_PRINTER"], "events"), "a") as f:
+            f.write(name + "\n")
+
+
+def hang(name):
+    path = os.path.join(os.environ.get("MOCK_PRINTER", "/nonexistent"), name)
+    if os.path.exists(path):
+        os.remove(path)
+        time.sleep(600)
+
+
 def worker(mode):
     """The camera worker: stream like the real one, at real time, until stdout closes."""
+    if "MOCK_WORKER" in os.environ:
+        return exec(os.environ["MOCK_WORKER"], {})
     url = urlsplit(sys.stdin.readline().strip())
     serial = parse_qs(url.query)["serial"][0]
     out = sys.stdout.buffer
@@ -176,6 +205,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/prints":  # mock only: what /print received
             self.reply(200, [{"file_b64": base64.b64encode(p["file"]).decode(), "params": p["params"]} for p in s.prints])
         elif self.path.startswith("/status/") and self.path[8:] in s.serials:
+            event("status")
             if os.environ.get("MOCK_STATUS_LOG"):
                 with open(os.environ["MOCK_STATUS_LOG"], "a") as f:
                     f.write("status\n")
@@ -190,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
             extra = {"fun2": "20", "ams": {"ams": DRY_UNITS}} if self.path.endswith("SERIAL001") else {}
             if self.path.endswith("SERIAL002"):
                 extra = {"fun2": "0", "ams": {"ams": DRY_UNITS}}  # a printer without remote drying
-            self.reply(200, {"print": dict({"gcode_state": "IDLE", "nozzle_temper": 21.5, "sequence_id": str(s.stamp),
+            self.reply(200, {"print": dict({"gcode_state": printer("state", "IDLE"), "nozzle_temper": 21.5, "sequence_id": str(s.stamp),
                                             "t_utc": s.stamp}, **np, **extra),
                              "served_by": s.creds})
         elif self.path == "/live-log":  # mock only: stream connects and disconnects
@@ -212,6 +242,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/command/") and self.path[9:] in self.server.serials:
             cmd = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             self.server.commands.append(cmd)
+            if "pushing" in cmd:
+                event("pushall")
+            else:
+                hang("hang-command")
             if cmd.get("pushing", {}).get("command") == "pushall" and not os.path.exists(os.environ.get("MOCK_IGNORE_PUSHALL", "/nonexistent")):
                 self.server.stamp += 1
             return self.reply(200, {"sent": True})
@@ -224,6 +258,8 @@ class Handler(BaseHTTPRequestHandler):
         if "file" not in parts or "params" not in parts:
             return self.reply(400, {"error": "missing file or params"})
         params = json.loads(parts["params"])
+        event("print")
+        hang("hang-print")
         self.server.prints.append({"file": parts["file"], "params": params})
         if params["filename"] == "progress.gcode.3mf":  # log the vendor stages like the real daemon (tracing, with colour codes), then take a while
             print('2026-01-01T00:00:00Z  INFO boocloud_bridge::agent: print progress stage="Create" code=0 msg=""', flush=True)
@@ -253,5 +289,8 @@ elif __name__ == "__main__":
     if os.environ.get("MOCK_STARTS"):
         with open(os.environ["MOCK_STARTS"], "a") as f:
             f.write("start\n")
+    event("start")
+    if printer("mqtt"):
+        server.mqtt = socket.create_connection(("127.0.0.1", int(printer("mqtt"))))
     print("mock daemon up for " + creds, flush=True)
     server.serve_forever()
