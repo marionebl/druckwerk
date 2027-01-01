@@ -161,7 +161,7 @@ def test_upload_limit_is_64_mb(hub):
         head = "PUT /api/upload/x.gcode.3mf HTTP/1.1\r\nX-Hub-Secret: %s\r\nContent-Length: %d\r\n\r\n"
         c.sendall((head % (hub.app.secret, size + 1)).encode())
         c.shutdown(socket.SHUT_WR)
-        answer = c.recv(4096).decode()
+        answer = c.makefile("rb").read().decode()
     assert answer.split()[1] == "413" and "File too large (limit %d bytes)." % size in answer
     assert upload(hub, "x.gcode.3mf", b"")[0] == 411
 
