@@ -56,6 +56,7 @@ fn setting(name: &str, default: &str) -> String {
 fn settings() -> Settings {
     let path = |name: &str, default: &str| PathBuf::from(setting(name, default));
     let port = |name: &str, default: u16| setting(name, "").parse().unwrap_or(default);
+    let bridge_port = port("DW_PORT", 8098);
     let listed = setting("HUB_INGRESS_IPS", "");
     let mut trusted_ips: Vec<String> = listed.split(',').map(str::trim).filter(|ip| !ip.is_empty()).map(String::from).collect();
     if trusted_ips.is_empty() {
@@ -69,7 +70,8 @@ fn settings() -> Settings {
         jobs: path("SLICER_JOBS", "/data/jobs"),
         engine: path("SLICER_ENGINE", "/srv/engine"),
         ui: path("HUB_UI", "/srv/ui"),
-        bridge_port: port("DW_PORT", 8098),
+        bridge_port,
+        sender: setting("SLICER_SENDER_URL", &format!("http://127.0.0.1:{bridge_port}")),
         port: port("SLICER_PORT", 8099),
         supervisor: setting("HUB_SUPERVISOR_URL", "http://supervisor"),
         token: setting("SUPERVISOR_TOKEN", ""),

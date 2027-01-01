@@ -317,12 +317,12 @@ pub fn slicer_printers(app: &App) -> Res<Vec<Value>> {
                     "online": online}))
     };
     let mut out = Vec::new();
-    for p in app.bridge("GET", "/api/printers", None, 10.0)?.as_array().into_iter().flatten() {
+    for p in super::app::good(app.sender_json("/api/printers")?)?.as_array().into_iter().flatten() {
         let model = json!(super::app::model_of(p));
         if PRINTERS.get(text(&model)).is_none() {
             continue;
         }
-        let ams = app.bridge_json("GET", &format!("/api/ams/{}", text(&p["serial"])), None, 10.0)?;
+        let ams = app.sender_json(&format!("/api/ams/{}", text(&p["serial"])))?;
         let trays = if ams.0 == 200 { slicer::trays(&ams.1) } else { Vec::new() };
         out.extend(view(&p["serial"], &p["name"], &model, trays, truthy(p.get("live"))));
     }

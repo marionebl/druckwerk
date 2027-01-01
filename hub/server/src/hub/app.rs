@@ -54,6 +54,8 @@ pub struct Settings {
     pub engine: PathBuf,
     pub ui: PathBuf,
     pub bridge_port: u16,
+    /// The bridge that New print reads printers and trays from.
+    pub sender: String,
     pub port: u16,
     pub supervisor: String,
     pub token: String,
@@ -409,8 +411,13 @@ impl App {
     pub fn bridge_raw(&self, method: &str, path: &str, body: Option<&Value>, timeout: f64) -> Res<Answer> {
         let data = body.map(|b| b.to_string());
         let headers = [("Content-Type", "application/json")];
-        client::call(method, &self.bridge_url(path), &headers, data.as_deref().map(str::as_bytes), timeout)
-            .map_err(|e| Fail::new(502, format!("bridge is not reachable: {}", e.message)))
+        client::call(method, &self.bridge_url(path), &headers, data.as_deref().map(str::as_bytes), timeout).map_err(unreachable)
+    }
+
+    /// Status and JSON of a GET to `SLICER_SENDER_URL`.
+    pub fn sender_json(&self, path: &str) -> Res<(u16, Value)> {
+        let answer = client::call("GET", &format!("{}{path}", self.set.sender), &[], None, 10.0).map_err(unreachable)?;
+        Ok((answer.status, parsed(&answer.body)))
     }
 
     pub fn bridge_json(&self, method: &str, path: &str, body: Option<&Value>, timeout: f64) -> Res<(u16, Value)> {
@@ -419,15 +426,7 @@ impl App {
     }
 
     pub fn bridge(&self, method: &str, path: &str, body: Option<&Value>, timeout: f64) -> Res<Value> {
-        let (status, data) = self.bridge_json(method, path, body, timeout)?;
-        if status == 200 {
-            return Ok(data);
-        }
-        let text = match &data {
-            Value::Object(o) => o.get("error").map_or_else(|| format!("bridge answered {status}"), text),
-            other => text(other),
-        };
-        Err(Fail::new(if [400, 404, 409].contains(&status) { status } else { 502 }, text))
+        good(self.bridge_json(method, path, body, timeout)?)
     }
 
     /// A short command to a printer.
@@ -992,6 +991,22 @@ impl App {
 pub fn serial_of(job: &Value) -> String {
     let target = str_or(&job["target"], "");
     str_or(&job["printer"], if target == "any" { "" } else { &target })
+}
+
+fn unreachable(e: client::Upstream) -> Fail {
+    Fail::new(502, format!("bridge is not reachable: {}", e.message))
+}
+
+/// The body of a 200 answer of the bridge; else its error text.
+pub fn good((status, data): (u16, Value)) -> Res<Value> {
+    if status == 200 {
+        return Ok(data);
+    }
+    let text = match &data {
+        Value::Object(o) => o.get("error").map_or_else(|| format!("bridge answered {status}"), text),
+        other => text(other),
+    };
+    Err(Fail::new(if [400, 404, 409].contains(&status) { status } else { 502 }, text))
 }
 
 fn parsed(body: &[u8]) -> Value {
