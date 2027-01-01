@@ -8,7 +8,9 @@ import threading
 
 import pytest
 
-from ha import GUID, HA, HAError, HAUnavailable
+from rustlink import HA, HttpError
+
+GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"  # RFC 6455
 
 
 def read_exact(c, n):
@@ -91,58 +93,38 @@ def test_command_roundtrip_with_a_large_frame(server):
 
 def test_errors(server):
     url, _ = server
-    with pytest.raises(HAError, match="nope"):
+    with pytest.raises(HttpError, match="nope"):
         HA("http://x", url, "tok").command("boom")
-    with pytest.raises(HAError, match="refused"):
+    with pytest.raises(HttpError, match="refused"):
         HA("http://x", url, "bad").command("x")
 
 
 def test_watch_state_changes(server):
     url, _ = server
-    got, stop = [], threading.Event()
-    ha = HA("http://x", url, "tok")
+    got, ha = [], HA("http://x", url, "tok")
 
-    def cb(eid, state):
-        got.append((eid, state))
-        stop.set()
-    ha.watch_state_changes(cb, stop)
+    def heard(entity, state):
+        got.append((entity, state))
+        ha.stop()
+    ha.watch_states(heard)
     assert got == [("sensor.x_current_stage", "changing_filament")]
 
 
 def test_unreachable_ha_is_an_haerror_not_a_crash():
-    with pytest.raises(HAError, match="restarting"):
+    with pytest.raises(HttpError, match="restarting"):
         HA("http://x", "ws://127.0.0.1:1/core/websocket", "tok").command("config/auth/list")
 
 
-def test_watch_events_subscribes_to_the_type_and_hands_over_the_data(server):
+def test_watch_events_subscribes_to_the_type_and_hands_over_the_data_and_the_user(server):
     url, seen = server
-    got, stop = [], threading.Event()
+    got, ha = [], HA("http://x", url, "tok")
 
-    def cb(data):
-        got.append(data)
-        stop.set()
-    HA("http://x", url, "tok").watch_events("mobile_app_notification_action", cb, stop)
+    def heard(data, user):
+        got.append((data, user))
+        ha.stop()
+    ha.watch_events("mobile_app_notification_action", heard)
     assert seen[1] == {"id": 1, "type": "subscribe_events", "event_type": "mobile_app_notification_action"}
-    assert got == [{"entity_id": "sensor.x_current_stage", "new_state": {"state": "changing_filament"}}]
-
-
-def test_watch_events_can_hand_over_the_user_of_the_event(server):
-    url, _ = server
-    got, stop = [], threading.Event()
-
-    def cb(data, user_id):
-        got.append((data["entity_id"], user_id))
-        stop.set()
-    HA("http://x", url, "tok").watch_events("mobile_app_notification_action", cb, stop, with_user=True)
-    assert got == [("sensor.x_current_stage", "u-phone")]
-
-
-def test_fire_event_posts_to_the_rest_api(monkeypatch):
-    calls = []
-    ha = HA("http://core/api", "ws://x", "tok")
-    monkeypatch.setattr(ha, "_rest", lambda method, path, body=None, timeout=30: calls.append((method, path, body)))
-    ha.fire_event("druckwerk_job_done", {"seq": 1})
-    assert calls == [("POST", "/events/druckwerk_job_done", {"seq": 1})]
+    assert got == [({"entity_id": "sensor.x_current_stage", "new_state": {"state": "changing_filament"}}, "u-phone")]
 
 
 # ---- the watcher survives a failing callback and a silent connection
@@ -191,10 +173,11 @@ def serve(script):
     return "ws://127.0.0.1:%d/core/websocket" % srv.getsockname()[1], srv, conns
 
 
-def watch(url, callback, stop):
-    t = threading.Thread(target=HA("http://x", url, "tok").watch_events, args=("t", callback, stop), daemon=True)
+def watch(url, heard, idle=600):
+    ha = HA("http://x", url, "tok", idle)
+    t = threading.Thread(target=ha.watch_events, args=("t", lambda data, user: heard(data)), daemon=True)
     t.start()
-    return t
+    return t, ha
 
 
 def wait_until(fn, seconds=5):
@@ -210,23 +193,22 @@ def test_a_failing_callback_does_not_end_the_watcher():
         write_frame(c, event(1))
         write_frame(c, event(2))
     url, srv, _ = serve(script)
-    got, stop = [], threading.Event()
+    got = []
 
     def cb(d):
         got.append(d["n"])
         if d["n"] == 1:
             raise RuntimeError("boom")
-    t = watch(url, cb, stop)
+    t, ha = watch(url, cb)
     try:
         assert wait_until(lambda: 2 in got)
         assert t.is_alive()
     finally:
-        stop.set()
+        ha.stop()
         srv.close()
 
 
-def test_a_silent_connection_gets_pings_and_stays_open_while_it_answers(monkeypatch):
-    monkeypatch.setattr(HA, "IDLE", 0.2, raising=False)
+def test_a_silent_connection_gets_pings_and_stays_open_while_it_answers():
     pings = []
 
     def script(c, i):
@@ -239,57 +221,49 @@ def test_a_silent_connection_gets_pings_and_stays_open_while_it_answers(monkeypa
         except OSError:
             pass  # the test ended
     url, srv, conns = serve(script)
-    stop = threading.Event()
-    t = watch(url, lambda d: None, stop)
+    t, ha = watch(url, lambda d: None, 0.2)
     try:
         assert wait_until(lambda: len(pings) >= 3)
         assert len(conns) == 1 and t.is_alive()  # an idle socket is normal: no reconnect
     finally:
-        stop.set()
+        ha.stop()
         srv.close()
 
 
-def test_a_connection_that_does_not_answer_the_ping_is_replaced(monkeypatch):
-    monkeypatch.setattr(HA, "IDLE", 0.2, raising=False)
+def test_a_connection_that_does_not_answer_the_ping_is_replaced():
     got = []
 
     def script(c, i):
         if i == 1:
             write_frame(c, event(7))
     url, srv, conns = serve(script)
-    stop = threading.Event()
-    watch(url, lambda d: got.append(d["n"]), stop)
+    _, ha = watch(url, lambda d: got.append(d["n"]), 0.2)
     try:
         assert wait_until(lambda: got == [7], 10)
         assert len(conns) == 2
     finally:
-        stop.set()
+        ha.stop()
         srv.close()
 
 
-def test_a_stall_in_the_auth_exchange_is_unavailable_not_a_timeout():
-    srv = socket.socket()
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(1)
+def test_a_stall_in_the_auth_exchange_ends_the_connection_after_the_idle_time():
+    greeted = []
 
     def run():
-        c, _ = srv.accept()
-        handshake(c)  # then silence: no auth_ok
-        threading.Event().wait(2)
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            greeted.append(c)
+            handshake(c)  # then silence: no auth_ok
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(5)
     threading.Thread(target=run, daemon=True).start()
-    ha = HA("http://x", "ws://127.0.0.1:%d/core/websocket" % srv.getsockname()[1], "tok")
+    t, ha = watch("ws://127.0.0.1:%d/core/websocket" % srv.getsockname()[1], lambda d: None, 0.2)
     try:
-        with pytest.raises(HAUnavailable):
-            ha._connect(timeout=0.3)
+        assert wait_until(lambda: len(greeted) == 2, 10) and t.is_alive()  # it tries again
     finally:
+        ha.stop()
         srv.close()
-
-
-def test_command_turns_an_oserror_from_connect_into_haerror(monkeypatch):
-    ha = HA("http://x", "ws://x", "tok")
-
-    def broken(timeout=30):
-        raise OSError("reset")
-    monkeypatch.setattr(ha, "_connect", broken)
-    with pytest.raises(HAError):
-        ha.command("config/auth/list")

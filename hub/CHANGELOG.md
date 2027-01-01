@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.71.0 (unreleased)
+
+- The hub (queue, slicing, web API) is written in Rust too. One program, `druckwerk`, now serves the bridge and the hub. Routes, settings and the files in `/data` are the same.
+- An unknown path without an identity answers 401 in place of 404. A new grant without its fields answers 400 in place of 500.
+
+## 3.70.0 (unreleased)
+
+- The printer bridge is written in Rust. It needs about 5 MB of memory in place of 30 MB, and it gives the memory of a sent print file back. Routes, settings and log texts are the same.
+
 ## 3.69.0 (unreleased)
 
 - The installed nozzle comes from the printer's own status, not from the sensors of the vendor's Home Assistant integration. The nozzle check at a start, nozzle requests and the nozzle library work without that integration.

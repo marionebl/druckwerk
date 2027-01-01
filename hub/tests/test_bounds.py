@@ -2,17 +2,13 @@
 import http.client
 import os
 import threading
-import tracemalloc
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-import app as app_module
-import files
-import preview
-from app import HttpError, fetch_file, fetch_image
 from hubfakes import ADMIN, SERIAL, FakeBridge
+from rustlink import LINK, HttpError, call
 from test_history_settings import FIXTURE, scene
 
 MB = 1 << 20
@@ -49,11 +45,13 @@ def test_cloud_files_stay_at_20_and_the_new_one_stays(hub, monkeypatch):
 
 
 def test_cloud_files_stay_under_the_size_limit(hub, monkeypatch):
-    monkeypatch.setattr(app_module, "CLOUD_MAX_BYTES", 10000, raising=False)
-    d = put_cloud(hub, 4, size=2000)
+    d = put_cloud(hub, 4)
+    for name in os.listdir(d):  # 150 MB each, without using the disk
+        at = os.stat(os.path.join(d, name)).st_mtime
+        os.truncate(os.path.join(d, name), 150 * MB)
+        os.utime(os.path.join(d, name), (at, at))
     path = fetch_cloud(hub, monkeypatch)
-    left = os.listdir(d)
-    assert os.path.basename(path) in left and sum(os.path.getsize(os.path.join(d, n)) for n in left) <= 10000, left
+    assert sorted(os.listdir(d)) == sorted(["101.gcode.3mf", "102.gcode.3mf", "103.gcode.3mf", os.path.basename(path)])  # 500 MB is the limit
 
 
 # -- QUEUE-13: files of a job that leaves the history --
@@ -88,30 +86,35 @@ def test_a_failed_job_keeps_its_share_copy(hub):
     assert [os.path.exists(p) for p in paths] == [True] * 3  # retry needs the file
 
 
-def test_a_job_that_leaves_the_history_leaves_no_file(hub, monkeypatch):
-    import queue_engine
-    monkeypatch.setattr(queue_engine, "HISTORY", 1)
+def fill_history(hub):
+    """199 newer jobs: the next finished job pushes the oldest one out of the 200."""
+    job = hub.app.queue.history[-1]
+    hub.app.queue.history = list(hub.app.queue.history) + [dict(job, id="%012x" % n, file="gone.gcode.3mf") for n in range(199)]
+
+
+def test_a_job_that_leaves_the_history_leaves_no_file(hub):
     hub.setup_printers()
     first, second = hub.queue_job(file="a"), hub.queue_job(file="b")
     paths = with_files(hub, first)
     q = hub.app.queue
-    for j in list(q.jobs):
-        q._finish(j, "failed", "boom")
+    q._finish(q.jobs[0], "failed", "boom")
+    fill_history(hub)
+    q._finish(q.jobs[0], "failed", "boom")
     q._save()
     assert [os.path.exists(p) for p in paths] == [False] * 3
     assert os.path.exists(os.path.join(hub.s.SHARE, second["file"]))
 
 
-def test_the_file_a_printer_reports_as_its_last_file_stays(hub, monkeypatch):
-    import queue_engine
-    monkeypatch.setattr(queue_engine, "HISTORY", 1)
+def test_the_file_a_printer_reports_as_its_last_file_stays(hub):
     hub.setup_printers()
     first, second = hub.queue_job(file="a"), hub.queue_job(file="b")
     share = with_files(hub, first)[0]
-    hub.app.sender.results[SERIAL] = {"last_path": share}
-    for job in (first, second):
-        assert hub.req("POST", "/api/queue/%s/cancel" % job["id"], {}, user=ADMIN)[0] == 200
-    assert [j["id"] for j in hub.app.queue.history] == [second["id"]] and os.path.exists(share)
+    hub.app.sender.set(SERIAL, {"last_path": share})
+    assert hub.req("POST", "/api/queue/%s/cancel" % first["id"], {}, user=ADMIN)[0] == 200
+    fill_history(hub)
+    assert hub.req("POST", "/api/queue/%s/cancel" % second["id"], {}, user=ADMIN)[0] == 200
+    ids = [j["id"] for j in hub.app.queue.history]
+    assert len(ids) == 200 and ids[-1] == second["id"] and first["id"] not in ids and os.path.exists(share)
 
 
 def test_retry_of_a_cancelled_job_without_its_file_is_refused(hub):
@@ -134,33 +137,36 @@ def bomb(path, member, size):
     return str(path)
 
 
-def peak(fn):
-    tracemalloc.start()
+def peak(pid, fn):
+    """The bytes that the server process grew at most while fn() ran, and the error of fn()."""
+    def memory(key):
+        with open("/proc/%d/status" % pid) as f:
+            return next(int(line.split()[1]) * 1024 for line in f if line.startswith(key + ":"))
+    with open("/proc/%d/clear_refs" % pid, "w") as f:
+        f.write("5")  # the peak starts again at the memory in use
+    before, err = memory("VmRSS"), None
     try:
-        try:
-            fn()
-        except Exception as e:  # noqa: BLE001
-            err = e
-        else:
-            err = None
-        return tracemalloc.get_traced_memory()[1], err
-    finally:
-        tracemalloc.stop()
+        fn()
+    except Exception as e:  # noqa: BLE001
+        err = e
+    return memory("VmHWM") - before, err
 
 
 def test_read_member_refuses_a_big_member_before_it_reads(tmp_path):
     p = bomb(tmp_path / "b.zip", "Metadata/slice_info.config", 60 * MB)
-    with zipfile.ZipFile(p) as z:
-        used, err = peak(lambda: files.read_member(z, "Metadata/slice_info.config", MB))
+    call("files.member", p, "none", MB)  # the process runs
+    used, err = peak(LINK.process.pid, lambda: call("files.member", p, "Metadata/slice_info.config", MB))
     assert isinstance(err, ValueError) and used < 10 * MB, (err, used)
 
 
 def test_a_sliced_file_with_a_huge_config_is_refused_without_memory_growth(hub, tmp_path):
-    p = bomb(tmp_path / "x.gcode.3mf", "Metadata/slice_info.config", 60 * MB)
+    p = bomb(hub.media / "x.gcode.3mf", "Metadata/slice_info.config", 60 * MB)
     with zipfile.ZipFile(p, "a") as z:
         z.writestr("Metadata/plate_1.gcode", "G1 X1\n")
-    used, err = peak(lambda: hub.app.check_sliced(p))
-    assert isinstance(err, ValueError) and used < 10 * MB, (err, used)
+    hub.setup_printers()
+    out = {}
+    used, _ = peak(hub.app.process.pid, lambda: out.update(r=hub.req("POST", "/api/queue", {"file": p, "target": SERIAL}, user=ADMIN)))
+    assert out["r"][0] == 400 and hub.app.queue.jobs == [] and used < 10 * MB, (out, used)
 
 
 def test_the_gcode_download_refuses_a_big_member_without_memory_growth(hub, tmp_path):
@@ -170,7 +176,7 @@ def test_the_gcode_download_refuses_a_big_member_without_memory_growth(hub, tmp_
 
     def get():
         out["r"] = hub.req("GET", "/api/history/7/gcode", user="u-user")
-    used, _ = peak(get)
+    used, _ = peak(hub.app.process.pid, get)
     assert out["r"][0] == 404 and used < 10 * MB, (out["r"][0], used)
 
 
@@ -190,10 +196,10 @@ def test_the_history_downloads_do_not_hold_the_file_in_memory(hub, tmp_path):
     with open(hub.s.jobs["a1b2c3d4e5f6"]["model"], "wb") as f:
         f.write(b"\0" * (30 * MB))
     out = {}
-    used, _ = peak(lambda: out.update(file=stream(hub, "/api/history/7/file", "u-user")))
+    used, _ = peak(hub.app.process.pid, lambda: out.update(file=stream(hub, "/api/history/7/file", "u-user")))
     assert out["file"] == (200, 30 * MB) and used < 10 * MB, (out, used)
     hub.s.jobs["a1b2c3d4e5f6"]["result"] = bomb(tmp_path / "g.gcode.3mf", "Metadata/plate_1.gcode", 100 * MB)
-    used, _ = peak(lambda: out.update(gcode=stream(hub, "/api/history/7/gcode", "u-user")))
+    used, _ = peak(hub.app.process.pid, lambda: out.update(gcode=stream(hub, "/api/history/7/gcode", "u-user")))
     assert out["gcode"] == (200, 100 * MB) and used < 10 * MB, (out, used)
 
 
@@ -202,13 +208,15 @@ def test_plate_png_does_not_load_a_gcode_without_a_picture(tmp_path):
     with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z, z.open("Metadata/plate_1.gcode", "w") as out:
         for _ in range(100):
             out.write(b"; comment line\n" * (MB // 15))
-    used, err = peak(lambda: preview.plate_png(str(p)))
+    call("preview.plate_png", "")  # the process runs
+    used, err = peak(LINK.process.pid, lambda: call("preview.plate_png", str(p)))
     assert err is None and used < 10 * MB, (err, used)
 
 
 def test_plate_png_refuses_a_gcode_over_the_limit(tmp_path):
     p = bomb(tmp_path / "p.gcode.3mf", "Metadata/plate_1.gcode", 160 * MB)
-    used, err = peak(lambda: preview.plate_png(p))
+    call("preview.plate_png", "")
+    used, err = peak(LINK.process.pid, lambda: call("preview.plate_png", p))
     assert err is None and used < 10 * MB, (err, used)
 
 
@@ -256,15 +264,15 @@ def remote(monkeypatch):
 
 
 def test_a_good_image_and_file_still_download(remote, tmp_path):
-    assert fetch_image(remote("ok")) == (PNG, "image/png")
-    fetch_file(remote("ok"), str(tmp_path / "f"))
+    call("fetch_image", remote("ok"))
+    call("fetch_file", remote("ok"), str(tmp_path / "f"))
     assert open(tmp_path / "f", "rb").read() == PNG
 
 
 @pytest.mark.parametrize("how", ["short", "bad", "redirect", "svg", "html"])
 def test_a_bad_image_answer_is_a_502(remote, how):
     with pytest.raises(HttpError) as e:
-        fetch_image(remote(how))
+        call("fetch_image", remote(how))
     assert e.value.status == 502
 
 
@@ -272,5 +280,5 @@ def test_a_bad_image_answer_is_a_502(remote, how):
 def test_a_bad_file_answer_is_a_502_and_leaves_nothing(remote, tmp_path, how):
     dest = tmp_path / "cloud" / "f"
     with pytest.raises(HttpError) as e:
-        fetch_file(remote(how), str(dest))
+        call("fetch_file", remote(how), str(dest))
     assert e.value.status == 502 and os.listdir(tmp_path / "cloud") == []

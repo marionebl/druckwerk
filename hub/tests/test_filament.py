@@ -2,13 +2,13 @@
 import os
 
 
-import filament
+from rustlink import call
 from hubfakes import ADMIN, OTHER, SERIAL, SERIAL2, USER, FakeBridge, make_3mf
 
 
 def test_grams_from_a_real_sliced_3mf(tmp_path):
     # fixtures/slice_info.config is the file the slicer 2.9.2 wrote for fixtures/test_plate.stl.
-    use = filament.slice_usage(make_3mf(tmp_path / "s.gcode.3mf"))
+    use = call("filament.slice_usage", make_3mf(tmp_path / "s.gcode.3mf"))
     assert use == {"seconds": 7440, "grams": 75.22, "filaments": [{"type": "PETG", "colour": "ADB1B2", "grams": 75.22}]}
 
 
@@ -16,17 +16,17 @@ def test_grams_of_several_filaments(tmp_path):
     xml = ('<config><plate><metadata key="prediction" value="3600"/>'
            '<filament id="1" type="PLA" color="#FF0000" used_g="10.5"/><filament id="2" type="PETG" color="#00FF00" used_g="4.25"/>'
            '</plate></config>')
-    use = filament.slice_usage(make_3mf(tmp_path / "m.gcode.3mf", xml))
+    use = call("filament.slice_usage", make_3mf(tmp_path / "m.gcode.3mf", xml))
     assert use["grams"] == 14.75 and [f["grams"] for f in use["filaments"]] == [10.5, 4.25]
 
 
 def test_cost_arithmetic():
     # 75.22 g at 30/kg = 2.2566; 7440 s = 2.0667 h at 150 W (H2S) = 0.31 kWh at 0.40 = 0.124; total 2.3806
-    assert filament.job_cost([75.22], [30], 7440, "H2S", 0.4) == 2.38
-    assert filament.job_cost([10, 20], [20, 50], 0, "P1S", 0.4) == 1.2  # 0.2 + 1.0, no print time
-    assert filament.job_cost([100], [0], 3600, "A1 mini", 1.0) == 0.08  # 80 W for one hour
-    assert filament.job_cost([100], [0], 3600, "UNKNOWN", 1.0) == 0.1  # default watts
-    assert filament.watts("p1s") == 105
+    assert call("filament.job_cost", [75.22], [30], 7440, "H2S", 0.4) == 2.38
+    assert call("filament.job_cost", [10, 20], [20, 50], 0, "P1S", 0.4) == 1.2  # 0.2 + 1.0, no print time
+    assert call("filament.job_cost", [100], [0], 3600, "A1 mini", 1.0) == 0.08  # 80 W for one hour
+    assert call("filament.job_cost", [100], [0], 3600, "UNKNOWN", 1.0) == 0.1  # default watts
+    assert call("filament.job_cost", [], [], 36000, "p1s", 1.0) == 1.05  # 105 W, in any case
 
 
 def put_calls(hub):

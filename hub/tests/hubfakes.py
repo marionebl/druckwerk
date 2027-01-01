@@ -1,13 +1,13 @@
 """Hub app tests: the real server on a loopback port with a fake Home Assistant and a fake bridge, no network."""
 import copy
 import http.client
-import importlib.util
 import json
 import os
 import re
 import sys
 import threading
 import time
+import types
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -18,6 +18,7 @@ for p in (os.environ.get("HUB_IMPL") or os.path.join(REPO, "hub"), os.path.join(
     sys.path.insert(0, p)
 
 from externals import HA_VENDOR_DOMAIN as VENDOR  # noqa: E402
+from rustapp import App, SliceJobs, serve_core  # noqa: E402
 
 SERIAL, SERIAL2 = "FAKE0001", "FAKE0002"
 ADMIN, USER, OTHER = "u-admin", "u-user", "u-other"
@@ -43,13 +44,6 @@ def make_3mf(path, slice_info=SLICE_INFO, gcode=GCODE):
         z.writestr("Metadata/plate_1.gcode", gcode)
         z.writestr("Metadata/plate_1.png", b"\x89PNG\r\n\x1a\nfake")
     return str(path)
-
-
-def wait_threads(*names):
-    """Join the short-lived threads the app starts for a send or a pause (they are named)."""
-    for t in threading.enumerate():
-        if t.name in names:
-            t.join(10)
 
 
 def st(state, **attrs):
@@ -133,6 +127,7 @@ class FakeBridge(BaseHTTPRequestHandler):
     task_calls = []
     drying = []  # what GET /api/drying/<serial> answers
     drying_fail = {}  # path -> (status, error) for POSTs that the bridge refuses
+    ams = []  # the AMS units that GET /api/ams/<serial> answers; empty: 404
     printer_extra = {}  # serial -> fields merged into GET /api/printers (print_status, live)
     status = {}  # serial -> the `print` object GET /api/status/<serial> answers (default: DEFAULT_PRINT)
     status_fail = set()  # serials whose status answers 503
@@ -154,6 +149,18 @@ class FakeBridge(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    before = None  # called with (method, path) before each answer
+
+    def parse_request(self):
+        fine = super().parse_request()
+        if fine and FakeBridge.before:
+            try:
+                FakeBridge.before(self.command, self.path)
+            except Gone:
+                self.close_connection = True
+                return False
+        return fine
 
     def do_GET(self):
         if self.path == "/api/health":
@@ -197,6 +204,8 @@ class FakeBridge(BaseHTTPRequestHandler):
             return self.wfile.write(b"b" * 1000)
         if self.path.startswith("/api/camera/"):
             return self.reply(200, b"FRAME:" + self.path.encode(), "image/jpeg")
+        if re.fullmatch(r"/api/ams/[A-Za-z0-9_-]+", self.path) and FakeBridge.ams:
+            return self.reply(200, {"ams": {"ams": FakeBridge.ams}})
         self.reply(404, {"error": "no"})
 
     def filament(self, method, body):
@@ -254,49 +263,69 @@ class FakeBridge(BaseHTTPRequestHandler):
         pass
 
 
+class Gone(Exception):
+    """Raised in FakeBridge.before: the connection closes without an answer."""
+
+
+def unreachable(path, only=""):
+    if path == only or not only:
+        raise Gone
+
+
 class Hub:
-    def __init__(self, tmp_path, vendor=True):
-        spec = importlib.util.spec_from_file_location("slicer_server", os.path.join(REPO, "hub", "slicer", "server.py"))
-        self.s = importlib.util.module_from_spec(spec)
-        sys.modules["slicer_server"] = self.s
-        spec.loader.exec_module(self.s)
-        self.s.JOBS, self.s.SHARE = str(tmp_path / "jobs"), str(tmp_path / "share")
-        self.tmp = tmp_path
-        self.now = 1000.0
+    def __init__(self, tmp_path, vendor=True, env=None):
+        self.tmp, self.vendor, self.env = tmp_path, vendor, dict(env or {})
         self.ha = FakeHA(vendor)
         FakeBridge.log, FakeBridge.tasks, FakeBridge.task_fail, FakeBridge.task_calls = [], {}, set(), []
         FakeBridge.drying, FakeBridge.drying_fail = [], {}
         FakeBridge.printer_extra, FakeBridge.post_answer = {}, {}
         FakeBridge.status, FakeBridge.status_fail, FakeBridge.upload = {}, set(), {}
-        FakeBridge.status_age = {}
+        FakeBridge.status_age, FakeBridge.ams = {}, []
         FakeBridge.library, FakeBridge.library_fail, FakeBridge.library_calls = {}, None, []
-        FakeBridge.files, FakeBridge.file_url = {}, None
+        FakeBridge.files, FakeBridge.file_url, FakeBridge.before = {}, None, None
         self.bridge = ThreadingHTTPServer(("127.0.0.1", 0), FakeBridge)
+        self.bridge.daemon_threads = True
         threading.Thread(target=self.bridge.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
-        self.vendor = vendor
-        self._boot()
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.s.Handler)
-        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
-        self.port = self.server.server_address[1]
+        self.core = serve_core(self.ha)
+        self._now = 1000.0
+        self.media = tmp_path / "media"
+        (self.media / "druckwerk").mkdir(parents=True, exist_ok=True)
+        self.s = types.SimpleNamespace(JOBS=str(tmp_path / "jobs"), SHARE=str(tmp_path / "share"), jobs=SliceJobs(self),
+                                       save_job=lambda job: self.app.hook("slice_save", job))
+        self.app = None
+        self.restart()
 
-    def _boot(self):
-        from app import App
-        tmp_path = self.tmp
-        self.app = App(self.ha, str(tmp_path / "data"), self.s.SHARE, ("127.0.0.1", self.bridge.server_address[1]), self.s,
-                       lambda: "hub-host", 8099, clock=lambda: self.now, trusted_ips=["127.0.0.1"],
-                       ui_dir=os.path.join(REPO, "hub", "ui"))
-        media = tmp_path / "media"
-        (media / "druckwerk").mkdir(parents=True, exist_ok=True)
-        self.media = media
-        self.app.media_roots = [os.path.realpath(media)]
-        self.app.media_dir = str(media / "druckwerk")
-        self.app.install()
+    def restart(self, **env):
+        """A new process on the same data dir, as after an app restart: every in-memory cache is empty."""
+        if self.app:
+            self.app.stop()
+        self.env.update(env)
+        core = "127.0.0.1:%d" % self.core.server_address[1]
+        self.app = App(self, {
+            "HUB_DATA": str(self.tmp / "data"), "HUB_MEDIA": str(self.media), "SLICER_SHARE": self.s.SHARE, "SLICER_JOBS": self.s.JOBS,
+            "SLICER_ENGINE": str(self.tmp / "engine"), "HUB_UI": os.path.join(REPO, "hub", "ui"),
+            "DW_PORT": str(self.bridge.server_address[1]), "SLICER_CORE_URL": "http://" + core, "HUB_HA_WS": "ws://" + core + "/websocket",
+            "HUB_SUPERVISOR_URL": "http://" + core, "HUB_HOSTNAME": "hub-host", "HUB_INGRESS_IPS": "127.0.0.1", "HUB_LIGHT_SETTLE": "0",
+            "HUB_TEST_CLOCK": str(self._now), **self.env})
+        self.port = self.app.port
 
-    def restart(self):
-        """A new App on the same data dir, as after an add-on restart: every in-memory cache is empty."""
-        self._boot()
+    def close(self):
+        self.app.stop()
+        for server in (self.bridge, self.core):
+            server.shutdown()
+            server.server_close()
+
+    @property
+    def now(self):
+        return self._now
+
+    @now.setter
+    def now(self, at):
+        self._now = at
+        self.app.hook("clock", at)
 
     def req(self, method, path, body=None, user=None, secret=False, headers=None, raw=None):
+        self.app.look_at_home_assistant()
         h = dict(headers or {})
         if user:
             h.update({"X-Remote-User-Id": user, "X-Remote-User-Name": user, "X-Remote-User-Display-Name": user.upper()})
@@ -320,10 +349,7 @@ class Hub:
         def merge(old, new):
             return dict(old, **{k: merge(old.get(k) or {}, v) if isinstance(v, dict) else v for k, v in new.items()})
         FakeBridge.status[serial] = merge(FakeBridge.status.get(serial) or DEFAULT_PRINT.get(serial, {}), fields)
-        with self.app._cache_lock:  # the app shares a view for 2 s; the printer changed now, so the next read must ask the bridge
-            at, view = self.app._cache.get("view:" + serial, (0, None))
-            if view is not None:
-                self.app._cache["view:" + serial] = (at - 3, view)
+        self.app.clear_cache("view:" + serial)  # the app shares a view for 2 s; the printer changed now
 
     def seed_share(self):
         """a, b, c and d .gcode.3mf in the share: a start sends the real file, so tests that start jobs need them."""

@@ -1,16 +1,15 @@
 """Druckwerk without the vendor's Home Assistant integration: printers, state, queue and cover come from the bridge alone."""
-import importlib.util
 import json
 import os
-import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from hubfakes import ADMIN, GCODE, HERE, REPO, SERIAL, FakeBridge, Hub, make_3mf, task
+from hubfakes import ADMIN, GCODE, HERE, SERIAL, FakeBridge, Hub, make_3mf, task
 
 LIVE = json.load(open(os.path.join(HERE, "fixtures", "h2s_finished_status.json")))["print"]
+DRYING = json.load(open(os.path.join(HERE, "fixtures", "h2s_finished_drying.json")))  # the bridge's answer for LIVE (bridge/drying.rs)
 # The vendor integration's values for the same printer at the same moment (sensor.<prefix>_*, live 2026-11-27 18:10 UTC).
 VENDOR_VALUES = {"print_status": "finish", "current_stage": "idle", "print_progress": 100, "remaining_time": 0.0,  # hours
                  "end_time": "unknown", "current_layer": 831, "total_layer_count": 831, "nozzle_temperature": 29,
@@ -19,24 +18,14 @@ VENDOR_VALUES = {"print_status": "finish", "current_stage": "idle", "print_progr
                  "humidity_index": 1, "ams_temperature": 62.0, "nozzle_size": 0.4, "nozzle_type": "hardened_steel"}
 
 
-def bridge_drying_units(status):
-    """The bridge's own answer for GET /api/drying/<serial>, computed by its real code."""
-    os.environ.setdefault("DW_DATA", "/tmp/dw-standalone-test")
-    spec = importlib.util.spec_from_file_location("bridge_server", os.path.join(REPO, "hub", "bridge", "server.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.drying_units({"print": status})
-
-
 @pytest.fixture
 def bare(tmp_path):
     """Home Assistant without the vendor integration (no devices, no entities of it), a bridge that reports the live H2S."""
     h = Hub(tmp_path, vendor=False)
     FakeBridge.status = {SERIAL: LIVE}
-    FakeBridge.drying = bridge_drying_units(LIVE)
+    FakeBridge.drying = DRYING
     yield h
-    h.server.shutdown()
-    h.bridge.shutdown()
+    h.close()
 
 
 def printers(h):
@@ -136,26 +125,16 @@ def test_cover_is_the_plate_of_the_sent_file_else_the_cloud_cover_else_none(bare
     try:
         title = LIVE["subtask_name"]
         FakeBridge.tasks = {SERIAL: [dict(task("1", title, 10), cover_url="http://127.0.0.1:%d/c.jpg" % srv.server_address[1])]}
-        bare.app._cache.clear()
+        bare.app.clear_cache()
         assert cover(bare) == (200, b"CLOUDCOVER")
         FakeBridge.tasks = {SERIAL: [dict(task("1", "another print", 10), cover_url="http://127.0.0.1:1/x")]}
-        bare.app._cache.clear()
+        bare.app.clear_cache()
         assert cover(bare)[0] == 404
     finally:
         srv.shutdown()
     make_3mf(bare.media / "druckwerk" / (LIVE["subtask_name"] + ".gcode.3mf"), gcode=GCODE)
-    bare.app._cache.clear()
+    bare.app.clear_cache()
     assert cover(bare) == (200, b"\x89PNG\r\n\x1a\nfake")  # the plate image of the file named like the task
     assert printers(bare)[SERIAL]["cover_url"] == "api/printers/%s/cover" % SERIAL
     bare.set_print(subtask_name="")
     assert printers(bare)[SERIAL]["cover_url"] is None
-
-
-def test_every_module_the_app_imports_is_copied_into_the_image():
-    """The Dockerfile lists the app's files one by one; a new module that is not listed would crash the app at start."""
-    docker = open(os.path.join(REPO, "hub", "Dockerfile")).read()
-    for name in ("app", "integration", "watchdog", "printer_state"):
-        src = open(os.path.join(REPO, "hub", name + ".py")).read()
-        for mod in re.findall(r"^(?:import|from) (\w+)", src, re.M):
-            if os.path.exists(os.path.join(REPO, "hub", mod + ".py")):
-                assert "hub/%s.py" % mod in docker, mod

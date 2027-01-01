@@ -2,8 +2,7 @@
 # Builds the app image, then checks what a user depends on: no vendor libs in the image, the plugin is downloaded at start
 # (from a local fake CDN serving the real zip, so the pinned hash is really checked; a wrong hash must install nothing),
 # the bridge answers on its own port and through ingress and runs on this arch, the browser slicer's files are served
-# (engine presets), and G-code made by a browser is stored and printed through the API (bridge and HA mocked). Integration slicing runs in Node,
-# interactive slicing in the browser (hub/tests/browser_test.sh). SKIP_BUILD=1 reuses an existing image $IMG.
+# (engine presets), and G-code made by a browser is stored and printed through the API (bridge and HA mocked). browser_test.sh slices in the browser and in Node. SKIP_BUILD=1 reuses an existing image $IMG.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
 IMG=${IMG:-druckwerk-test}
@@ -22,7 +21,7 @@ PINNED=$(python3 -I -c "import sys;sys.path.insert(0,'$REPO/hub');import externa
 [ "$(sha256sum "$PLUGIN_ZIP" | cut -d' ' -f1)" = "$PINNED" ] || { echo "FAIL: $PLUGIN_ZIP does not match the pinned SHA-256 $PINNED" >&2; exit 1; }
 CDN=$(mktemp -d); cp "$PLUGIN_ZIP" "$CDN/plugin.zip"
 python3 -m http.server 18804 --bind 127.0.0.1 -d "$CDN" >/dev/null 2>&1 & FAKE_CDN=$!
-python3 "$REPO/hub/slicer/tests/mocks.py" 18801 & MOCK=$!
+python3 "$HERE/mocks.py" 18801 & MOCK=$!
 docker run -d --rm --name $IMG --network host -e DW_PORT=18098 -e DW_PLUGIN_URL=http://127.0.0.1:18804/plugin.zip -e SLICER_PORT=18802 \
   -e SLICER_SENDER_URL=http://127.0.0.1:18801 -e SLICER_CORE_URL=http://127.0.0.1:18801/core \
   -e SLICER_SHARE=/tmp/share -e SUPERVISOR_TOKEN=tok -e HUB_INGRESS_IPS=127.0.0.1 -e HUB_HOSTNAME=hub-test \
@@ -36,7 +35,7 @@ for _ in $(seq 300); do curl -fs $BRIDGE/api/health | grep -q '"state": "ready"'
 echo "bridge health: $(curl -fsS $BRIDGE/api/health)"
 curl -fsS $BRIDGE/api/health | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["plugin"]["state"]=="ready" and d["plugin"]["error"] is None,d'
 docker exec $IMG /opt/bridge/bridge.sh --check
-# The slim ffmpeg must do what server.py asks of it: H.264 to a JPEG still, H.264 to MPEG-TS (copy), MPEG-TS to a JPEG still.
+# The slim ffmpeg must do what the bridge asks of it: H.264 to a JPEG still, H.264 to MPEG-TS (copy), MPEG-TS to a JPEG still.
 SAMPLE=$HERE/fixtures/sample.h264
 docker exec -i $IMG ffmpeg -loglevel error -f h264 -i - -frames:v 1 -f image2 -c:v mjpeg - < "$SAMPLE" | head -c2 | xxd -p | grep -qx ffd8 \
   || { echo "FAIL: ffmpeg gave no JPEG from H.264" >&2; exit 1; }
@@ -51,7 +50,7 @@ echo "GET /api/me without identity: $code"
 ME=$(curl -fsS "${ID[@]}" $B/api/me); echo "GET /api/me with identity: 200 $ME"
 echo "$ME" | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["user_id"]=="smoke-user" and d["is_admin"] is False and d["setup_done"] is False,d'
 # The job flow below runs as the integration (internal caller), which the mock HA cannot grant to a user.
-SECRET=$(docker exec $IMG python3 -c 'import json;print(json.load(open("/data/hub.json"))["secret"])')
+SECRET=$(docker exec $IMG cat /data/hub.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["secret"])')
 ID=(-H "X-Hub-Secret: $SECRET")
 health() {  # $1 label, $2 url
   local out; out=$(curl -fsS "${ID[@]}" "$2") || { echo "FAIL: $1: no answer from $2" >&2; exit 1; }
@@ -67,27 +66,6 @@ curl -fsS "${ID[@]}" $B/api/bridge/ | grep -q 'Druckwerk bridge'
 # For New print the app serves the engine and stores the G-code the browser uploads. Upload a model, ask for the
 # filament preset (read from the engine presets in the image), upload a real vendor-slicer H2S G-code like the browser does.
 J=$(curl -fsS "${ID[@]}" -X POST --data-binary @"$REPO/hub/tests/fixtures/test_plate.stl" "$B/api/jobs?name=test_plate.stl" | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
-# Exercise the packaged runtime without contacting a printer or creating a job.
-docker exec -i -w /srv "$IMG" python3 - <<'PYTHON'
-import tempfile
-from pathlib import Path
-import headless
-import slicer_server as s
-
-with tempfile.TemporaryDirectory() as tmp:
-    folder = Path(tmp)
-    presets = s.presets_of("H2S")
-    filament = s.choose_filament(presets["filaments"], {"idx": "", "type": "PETG"})
-    bed = "Textured PEI Plate"
-    configs = {"machine": dict(presets["machine"], curr_bed_type=bed),
-               "process": dict(presets["process"]["better"], curr_bed_type=bed),
-               "filaments": [filament["config"]]}
-    vertices = [[80,80,0], [100,80,0], [80,100,0], [80,80,20]]
-    positions = [v for i in [0,2,1, 0,1,3, 0,3,2, 1,2,3] for v in vertices[i]]
-    obj = {"name": "Part 1", "mesh": {"positions": positions}, "config": {"wall_loops": "3"}}
-    gcode, stats, _ = headless.run_engine(s.ENGINE, folder, {"configs": configs, "objects": [obj], "output": {"toolpaths": False}})
-    assert b"G1 " in gcode and stats["filamentG"] > 0 and stats["printTimeSeconds"] > 0
-PYTHON
 FIL=$(curl -fsS "${ID[@]}" "$B/api/engine/filament?serial=H2S0001&tray=0:0" | python3 -c 'import json,sys;print(json.load(sys.stdin)["filament"])')
 echo "filament preset from the image's engine presets: $FIL"
 curl -fsS "${ID[@]}" -o /dev/null -w 'engine version.json %{http_code}\n' $B/engine/version.json
@@ -114,3 +92,7 @@ echo "$BAD" | python3 -c 'import json,sys;d=json.load(sys.stdin);p=d["plugin"];a
 LEFT=$(docker exec $IMG-bad sh -c "find / /data -xdev $expr")
 [ -z "$LEFT" ] || { echo "FAIL: wrong hash but files installed: $LEFT" >&2; exit 1; }
 echo "wrong hash: nothing installed"
+# TLS with the program's own root certificates: an https download must get as far as the hash check.
+TLS=$(docker run --rm -e DW_PLUGIN_URL="$CERT_URL" -e DW_PLUGIN_SHA256=0 $IMG timeout 15 druckwerk bridge 2>&1 || true)
+grep -q "SHA-256 mismatch" <<<"$TLS" || { echo "FAIL: https download: $TLS" >&2; exit 1; }
+echo "https download: ok"

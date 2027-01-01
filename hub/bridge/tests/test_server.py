@@ -1,5 +1,5 @@
-"""End-to-end tests: server.py as a subprocess against the mock cloud and mock daemon.
-SERVER_PY overrides the file under test (used to prove the tests can fail)."""
+"""End-to-end tests: the bridge as a subprocess against the mock cloud and mock daemon.
+Build it first: cargo build --manifest-path hub/server/Cargo.toml. BRIDGE overrides the command under test."""
 import base64
 import http.client
 import json
@@ -23,7 +23,8 @@ import mock_cloud  # noqa: E402
 import mock_daemon  # noqa: E402
 
 MOCK = "%s -I %s" % (sys.executable, os.path.join(HERE, "mock_daemon.py"))
-SERVER_PY = os.environ.get("SERVER_PY", os.path.join(HERE, "..", "server.py"))
+BRIDGE = shlex.split(os.environ.get("BRIDGE") or
+                     shlex.quote(os.path.join(HERE, "../../server/target/debug/druckwerk")) + " bridge")
 
 
 def read(path):
@@ -54,7 +55,7 @@ def free_range(n=4):
 
 
 class Server:
-    """One server.py process with its own data dir and log file."""
+    """One bridge process with its own data dir and log file."""
 
     def __init__(self, cloud, daemon_cmd=MOCK, setup=None, extra_env=None):
         self.tmp = tempfile.TemporaryDirectory()
@@ -74,9 +75,10 @@ class Server:
         env = dict(os.environ, DW_DATA=self.data, DW_PORT=str(self.port), DW_HOST="127.0.0.1",
                    DW_API_BASE="http://127.0.0.1:%d" % cloud.server_port, DW_DAEMON_PORT_BASE=str(self.base),
                    DW_CERT=self.cert, DW_DAEMON_CMD=daemon_cmd, DW_BACKOFF_MIN="0.2", DW_BACKOFF_MAX="0.8",
-                   **{"DW_LIVE_KEEP": "0", **(extra_env or {})})
+                   DW_LIVE_KEEP="0")
+        env.update(extra_env or {})
         self.log = open(self.logpath, "w")
-        self.proc = subprocess.Popen([sys.executable, "-I", SERVER_PY], env=env, stdout=self.log, stderr=self.log,
+        self.proc = subprocess.Popen(BRIDGE, env=env, stdout=self.log, stderr=self.log,
                                      start_new_session=True)  # so close() can kill the daemons too
         for _ in range(50):
             try:
@@ -497,7 +499,7 @@ class FlowVariantsTest(unittest.TestCase):
 class PrintTimeoutTest(unittest.TestCase):
     """A daemon that does not answer a print in time gives 504, not 503: the file may be on the printer."""
 
-    def test_a_slow_daemon_gives_504_and_the_default_waits_less_than_the_app(self):
+    def test_a_slow_daemon_gives_504(self):
         cloud = mock_cloud.start()
         s = Server(cloud, extra_env={"MOCK_SLOW": "3", "DW_PRINT_TIMEOUT": "1"})
         try:
@@ -509,8 +511,6 @@ class PrintTimeoutTest(unittest.TestCase):
             self.assertIn("may have started", d["error"])
         finally:
             s.close()
-        src = open(SERVER_PY).read()
-        self.assertIn('env("DW_PRINT_TIMEOUT", "280")', src)  # the app's own timeout is 300 s
 
 
 class LoginLockTest(unittest.TestCase):
@@ -1257,29 +1257,24 @@ class DaemonOutageTest(unittest.TestCase):
         os.unlink(self.gate)
 
 
-class DaemonLoopErrorTest(unittest.TestCase):
-    """An exception while the daemon's output is read must not end the restart loop."""
+class OddOutputTest(unittest.TestCase):
+    """Daemon output that the bridge cannot parse must not end the daemon or its restart loop."""
 
-    def test_a_line_that_note_progress_cannot_parse_restarts_the_daemon(self):
+    def test_an_absurd_code_and_broken_utf8_are_ignored(self):
         cloud = mock_cloud.start()
         tmp = tempfile.TemporaryDirectory()
-        mark = os.path.join(tmp.name, "mark")
         wrapper = os.path.join(tmp.name, "wrapper.py")
         with open(wrapper, "w") as f:
-            f.write("import os, sys, time\n"
-                    "if not os.path.exists(%r):\n"
-                    "    open(%r, 'w').close()\n"
-                    # a code with 5000 digits: int() refuses it, so note_progress raises
-                    "    print('print progress stage=\"Upload\" code=' + '9' * 5000, flush=True)\n"
-                    "    time.sleep(600)\n"
+            f.write("import os, sys\n"
+                    "os.write(1, b'print progress stage=\"Upload\" code=' + b'9' * 5000 + b'\\n\\xff\\xfe\\n')\n"
                     "os.execv(sys.executable, [sys.executable, '-I', %r, sys.argv[1], sys.argv[2]])\n"
-                    % (mark, mark, os.path.join(HERE, "mock_daemon.py")))
+                    % os.path.join(HERE, "mock_daemon.py"))
         s = Server(cloud, "%s %s" % (sys.executable, wrapper))
         try:
             login(s, "a@example.com")
             self.assertTrue(daemon_up(s, s.base), s.logtext())
-            self.assertIn("loop error: ValueError", s.logtext())
-            self.assertEqual(s.json("GET", "/api/health")[1]["accounts"][0]["daemon"]["running"], True)
+            daemon = s.json("GET", "/api/health")[1]["accounts"][0]["daemon"]
+            self.assertEqual((daemon["running"], daemon["restarts"]), (True, 0), s.logtext())
         finally:
             s.close()
             tmp.cleanup()

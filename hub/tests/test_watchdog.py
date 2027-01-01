@@ -1,10 +1,10 @@
 """Air-print watchdog: replays of the two real prints from 2026-11-22 (state sequences from HA history)."""
 import pytest
 
-import watchdog
-from hubfakes import SERIAL, FakeBridge, make_3mf, wait_threads
+from hubfakes import SERIAL, FakeBridge, make_3mf
 
 FILE = "benchy.gcode.3mf"
+CHECK_EVERY, GIVE_UP_WAITING = 10, 15 * 60
 STAGES = {"idle": -1, "printing": 0, "changing_filament": 4, "cooling_chamber": 29, "homing_toolhead": 13,
           "calibrating_extrusion": 8, "auto_bed_leveling": 1}
 BAD = [(0, "prepare", "idle", "none"), (1, "running")]  # what the bad print looked like: stage idle, tray none, for an hour
@@ -39,9 +39,9 @@ def replay(hub, seconds, timeline=()):
         while pending and pending[0][0] <= sec:
             set_states(hub, *pending.pop(0)[1:])
         hub.now += 1
-        if sec % watchdog.CHECK_EVERY == 0:
+        if sec % CHECK_EVERY == 0:
             hub.app.watchdog.tick()
-            wait_threads("druckwerk-pause")
+            hub.app.wait_idle()
 
 
 def pauses():
@@ -109,10 +109,10 @@ def test_unavailable_tray_is_not_enough(hub):
 
 def test_gives_up_after_15_minutes_without_a_running_print(hub):
     hub.app.watchdog.started(SERIAL, FILE)
-    replay(hub, watchdog.GIVE_UP_WAITING - 10)
-    assert SERIAL in hub.app.watchdog.watches
+    replay(hub, GIVE_UP_WAITING - 10)
+    assert SERIAL in hub.app.watchdog.watches()
     replay(hub, 30)
-    assert hub.app.watchdog.watches == {}
+    assert hub.app.watchdog.watches() == {}
     replay(hub, 300, BAD)  # a later print by someone else
     assert pauses() == []
 
@@ -127,22 +127,20 @@ def test_the_watch_needs_no_vendor_entities(hub):
 def test_a_print_with_ams_starts_a_watch_and_one_without_does_not(hub):
     make_3mf(hub.media / "druckwerk" / FILE)
     run = lambda **d: hub.req("POST", "/api/actions/print_file", dict({"serial": SERIAL, "file": FILE}, **d), secret=True)
-    assert run(use_ams=False)[0] == 200 and hub.app.watchdog.watches == {}
-    assert run()[0] == 200 and hub.app.watchdog.watches[SERIAL]["filename"] == FILE
+    assert run(use_ams=False)[0] == 200 and hub.app.watchdog.watches() == {}
+    assert run()[0] == 200 and hub.app.watchdog.watches() == {SERIAL: FILE}
 
 
 def test_a_slow_pause_does_not_hold_the_ticker(hub):
     import threading
     import time
     inside, release = threading.Event(), threading.Event()
-    real = hub.app.bridge_ok
 
-    def slow(method, path, *a, **kw):
+    def slow(method, path):
         if path.startswith("/api/pause/"):
             inside.set()
             release.wait(15)
-        return real(method, path, *a, **kw)
-    hub.app.bridge_ok = slow
+    FakeBridge.before = slow
     hub.app.watchdog.started(SERIAL, FILE)
     set_states(hub, *BAD[0][1:])
     set_states(hub, *BAD[1][1:])
@@ -152,15 +150,15 @@ def test_a_slow_pause_does_not_hold_the_ticker(hub):
     hub.app.watchdog.tick()  # the 120 s of air are over: the pause starts
     assert time.time() - t0 < 0.5 and inside.wait(5)
     release.set()
-    wait_threads("druckwerk-pause")
+    hub.app.wait_idle()
     assert len(pauses()) == 1
 
 
-def test_a_failed_notification_is_logged(hub, monkeypatch, capsys):
+def test_a_failed_notification_is_logged(hub):
     def boom(*a, **k):
         raise OSError("HA down")
-    monkeypatch.setattr(hub.app.ha, "call_service", boom)
+    hub.ha.call_service = boom
     hub.app.watchdog.started(SERIAL, FILE)
     replay(hub, 150, BAD)
     assert len(pauses()) == 1
-    assert "air-print notification for Lab (%s) failed: HA down. The print was paused." % SERIAL in capsys.readouterr().err
+    assert "air-print notification for Lab (%s) failed: Home Assistant answered 500: HA down. The print was paused." % SERIAL in hub.app.log()

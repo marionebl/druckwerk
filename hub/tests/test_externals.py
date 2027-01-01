@@ -1,4 +1,5 @@
 """externals.env (read by shell scripts) must agree with externals.py (read by Python)."""
+import json
 import os
 import re
 import shlex
@@ -32,6 +33,25 @@ def test_env_matches_python():
     assert e["CERT_SHA256"] == externals.CERT_SHA256
 
 
+def test_rust_matches_python():
+    src = open(os.path.join(os.path.dirname(ENV), "server", "src", "externals.rs")).read()
+
+    def strings(name):
+        return re.findall(r'"([^"]*)"', re.search(r"pub const %s: .*?=(.*?);\n" % name, src, re.S).group(1))
+    for name in ("PLUGIN_VERSION", "PLUGIN_URL", "PLUGIN_SHA256", "CLOUD_API_BASE"):
+        assert strings(name) == [getattr(externals, name)]
+    assert strings("PLUGIN_LIBS") == list(externals.PLUGIN_LIBS)
+    assert list(externals.PLUGIN_HOST_LINKED) == strings("PLUGIN_LIBS")[:2] and "PLUGIN_HOST_LINKED: usize = 2;" in src
+    headers = strings("CLOUD_HEADERS")
+    assert dict(zip(headers[::2], headers[1::2])) == externals.CLOUD_HEADERS
+
+
+def test_the_printer_table_of_the_server_matches():
+    """The base image builds the engine presets from externals.PRINTERS, the server picks them with printers.json."""
+    with open(os.path.join(REPO, "hub", "server", "src", "hub", "printers.json")) as f:
+        assert json.load(f) == externals.PRINTERS
+
+
 def test_plugin_net_lib_is_one_of_the_libs():
     assert externals.PLUGIN_NET_LIB in externals.PLUGIN_LIBS
 
@@ -47,7 +67,7 @@ def test_every_nozzle_has_three_qualities_and_its_own_machine_preset():
 
 # The vendor name may stand only in the files and lines below; everything else says "printer cloud" or "vendor slicer".
 REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-VENDOR_FILES = re.compile(r"hub/externals\.(py|env)|custom_components/druckwerk/(externals\.py|manifest\.json)"
+VENDOR_FILES = re.compile(r"hub/externals\.(py|env)|hub/server/src/externals\.rs|custom_components/druckwerk/(externals\.py|manifest\.json)"
                           r"|hub/tests/(test_externals\.py|fixtures/gcode/.*)|hub/CHANGELOG\.md"  # the changelog is a record
                           r"|hub/bridge/bridge\.patch")  # a patch of the upstream bridge source, with its library names
 VENDOR_LINES = re.compile(r"ha-bambulab|pybambu|bambu_lab|bambu_networking|bambulab\.com|fake_bambusource\.c"  # project, HA domain, external names, URLs

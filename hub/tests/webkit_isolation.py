@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """WebKit check of the phone promotion: does a framed Druckwerk page move the top window to its own URL, where COOP+COEP
 isolate it (SharedArrayBuffer, so the multi-thread slicer works)? Local server, no Docker. It sends the headers of
-hub/slicer/server.py isolation_headers under /iso/ and none under /plain/ (a gateway that strips them).
+hub/server/src/hub/web.rs isolated under /iso/ and none under /plain/ (a gateway that strips them).
 
 env: UI_DIR (default hub/ui; point it at an older tree to see the check fail), BROWSER (webkit | chromium, default webkit),
 NO_DIP=1 (drop Document-Isolation-Policy, for a Chromium dry run). Exit 1 on any failure; (a) and (c) are the ones that matter."""
@@ -70,7 +70,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        if iso:  # the same four headers as hub/slicer/server.py isolation_headers
+        if iso:  # the same four headers as hub/server/src/hub/web.rs isolated
             self.send_header("Cross-Origin-Opener-Policy", "same-origin")
             self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
             if not NO_DIP:

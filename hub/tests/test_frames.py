@@ -2,16 +2,16 @@
 import json
 import os
 
-from hubfakes import ADMIN, OTHER, SERIAL, SERIAL2, USER, FakeBridge, task, wait_threads
+from hubfakes import ADMIN, OTHER, SERIAL, USER, FakeBridge, task
 
 
 def tick(hub):
     hub.app.tick_all()
-    wait_threads("druckwerk-frame")
+    hub.app.wait_idle()
 
 
 def items(hub, user=ADMIN):
-    hub.app._cache.clear()
+    hub.app.clear_cache()
     st, body = hub.req("GET", "/api/history", user=user)
     assert st == 200, body
     return {i["id"]: i for i in body["items"]}
@@ -80,9 +80,11 @@ def test_the_frame_follows_the_history_rules_for_who_may_see_it(hub):
 def test_an_idle_printer_takes_no_frames(hub):
     hub.setup_printers()
     hub.set_print(gcode_state="IDLE")
+    asked = []
+    FakeBridge.before = lambda method, path: asked.append(path)
     tick(hub)
     assert not os.path.exists(os.path.join(hub.app.data_dir, "frames"))
-    assert SERIAL2 not in hub.app.frames.tried
+    assert not [p for p in asked if "/camera/" in p]
 
 
 def test_a_cloud_end_before_start_plus_print_time_still_finds_the_end_frame(hub):

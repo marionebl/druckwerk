@@ -2,8 +2,7 @@
 import json
 
 from hubfakes import ADMIN, SERIAL, USER
-from queue_access import Grants
-from queue_registry import Registry
+from rustlink import Grants, Registry
 
 
 def printers(tmp_path, **owners):

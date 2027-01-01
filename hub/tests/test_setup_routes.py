@@ -1,5 +1,5 @@
 """Setup wizard routes: bridge proxying, prefix suggestion from the device registry, printer config, integration secret."""
-from hubfakes import ADMIN, SERIAL, SERIAL2, FakeBridge
+from hubfakes import ADMIN, SERIAL, SERIAL2, FakeBridge, unreachable
 
 
 def test_setup_lists_accounts_and_suggests_prefix_from_device_registry(hub):
@@ -51,11 +51,11 @@ def test_put_printer_needs_a_name_and_a_known_serial_but_no_vendor_entities(hub)
 
 def test_integration_secret_and_discovery(hub):
     st, body = hub.req("GET", "/api/integration", user=ADMIN)
-    assert st == 200 and body["url"] == "http://hub-host:8099" and len(body["secret"]) >= 32
+    assert st == 200 and body["url"] == "http://hub-host:%d" % hub.port and len(body["secret"]) >= 32
     assert body["secret"] == hub.app.secret
     d = hub.app.discovery()
     assert d == {"service": "druckwerk", "config": {"host": "hub-host", "bridge_port": hub.bridge.server_address[1],
-                                                       "hub_port": 8099, "secret": body["secret"]}}
+                                                       "hub_port": hub.port, "secret": body["secret"]}}
 
 
 def test_integration_reports_whether_ha_has_a_druckwerk_entry(hub):
@@ -78,13 +78,13 @@ def test_printers_register_themselves(hub):
     assert hub.app.registry.get(SERIAL) == {"serial": SERIAL, "name": "Lab", "model": "H2S", "account": "a_x", "prefix": "lab_h2s",
                                             "plate_type": "", "nozzles": [], "pause_entities": [], "electricity_kwh_price": "", "owner": "", "beside_parts": False, "plate_manual": False}
     assert hub.app.registry.get(SERIAL2)["prefix"] == "other"
-    assert hub.app.config_view(hub.app.registry.get(SERIAL))["electricity_kwh_price"] == 0  # the registry stores 0 as ""
+    config = hub.req("GET", "/api/setup", user=ADMIN)[1]["printers"][0]["config"]
+    assert config["electricity_kwh_price"] == 0  # the registry stores 0 as ""
     assert hub.req("GET", "/api/me", user=ADMIN)[1]["setup_done"] is True
 
 
-def test_two_printers_with_one_name_get_different_prefixes(hub, monkeypatch):
-    monkeypatch.setattr(hub.app, "bridge_printers", lambda: [])
-    hub.app.auto_register([{"serial": "AAA", "name": "H2S", "account": "a_x", "dev_product_name": "H2S"},
+def test_two_printers_with_one_name_get_different_prefixes(hub):
+    hub.app.hook("auto_register", [{"serial": "AAA", "name": "H2S", "account": "a_x", "dev_product_name": "H2S"},
                            {"serial": "BBB", "name": "H2S", "account": "a_x", "dev_product_name": "H2S"}])
     assert [p["prefix"] for p in hub.app.registry.all()] == ["h2s", "h2s_bbb"]
 
@@ -97,8 +97,8 @@ def test_removed_printer_stays_removed_until_saved_again(hub):
     hub.app.tick_all()
     assert hub.app.registry.all() == []
     # The mark survives a restart: it lives in the data dir.
-    from queue_registry import Registry
-    assert Registry(str(hub.tmp / "data")).is_removed(SERIAL)
+    hub.restart()
+    assert hub.app.registry.is_removed(SERIAL)
     assert hub.req("PUT", "/api/setup/printers/" + SERIAL, {"name": "Lab", "ha_prefix": "lab_h2s"}, user=ADMIN)[0] == 200
     hub.req("DELETE", "/api/setup/printers/" + SERIAL, user=ADMIN)
     assert hub.app.registry.is_removed(SERIAL)
@@ -120,6 +120,6 @@ def test_ticker_registers_at_most_every_60_seconds_and_survives_errors(hub):
     for serial in (SERIAL, SERIAL2):
         hub.app.registry.remove(serial)
     hub.now += 61
-    hub.app.bridge = ("127.0.0.1", 1)  # unreachable bridge
+    FakeBridge.before = lambda method, path: unreachable(path)
     hub.app.tick_all()  # must not raise
     assert hub.app.registry.all() == []

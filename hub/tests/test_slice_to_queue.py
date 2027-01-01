@@ -70,7 +70,7 @@ def test_library_spool_choice_is_recorded_on_the_queue_job(hub):
     hub.grant(USER, SERIAL)
     jid = hub.sliced(owner=USER)
     spool = {"ams": None, "id": None, "type": "PETG", "idx": "", "brand": "Bambu Lab", "name": "PETG HF", "colour": "#ADB1B2", "spool_id": "42"}
-    hub.s.jobs[jid]["settings"]["tray"] = spool  # a slice made for a spool that is not in the AMS
+    hub.s.jobs[jid]["settings"] = {"tray": spool}  # a slice made for a spool that is not in the AMS
     assert hub.req("GET", "/api/jobs/" + jid, user=USER)[0] == 200  # the cost estimate takes no tray hint from it
     st, job = hub.req("POST", "/api/jobs/%s/queue" % jid, {"target": SERIAL}, user=USER)
     assert st == 200 and job["slice_tray"] is None

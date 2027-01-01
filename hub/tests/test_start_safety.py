@@ -2,8 +2,7 @@
 import threading
 
 
-from app import HttpError
-from hubfakes import ADMIN, OTHER, SERIAL, USER, FakeBridge, make_3mf
+from hubfakes import ADMIN, OTHER, SERIAL, USER, FakeBridge, make_3mf, unreachable
 
 
 def idle_with_job(hub, **kw):
@@ -19,14 +18,12 @@ def start(hub, user=ADMIN, body=None):
 def hold_posts(hub):
     """The bridge call of a print waits for `release`; other bridge calls pass."""
     inside, release = threading.Event(), threading.Event()
-    real = hub.app.bridge_json
 
-    def slow(method, path, *a, **kw):
-        if method == "POST" and path == "/api/print":
+    def slow(method, path):
+        if path == "/api/print":
             inside.set()
             release.wait(15)
-        return real(method, path, *a, **kw)
-    hub.app.bridge_json = slow
+    FakeBridge.before = slow
     return inside, release
 
 
@@ -86,20 +83,14 @@ def test_print_file_refuses_a_printer_in_prepare(hub):
 
 
 # -- QUEUE-03
-def break_the_send(hub, exc):
-    """The bridge call of a print raises `exc` (a timeout), after the bridge may have taken the file."""
-    real = hub.app.bridge_json
-
-    def broken(method, path, *a, **kw):
-        if method == "POST" and path == "/api/print":
-            raise exc
-        return real(method, path, *a, **kw)
-    hub.app.bridge_json = broken
+def break_the_send():
+    """The bridge ends the connection of a print without an answer; it may have taken the file."""
+    FakeBridge.before = lambda method, path: unreachable(path, "/api/print")
 
 
 def test_a_send_that_times_out_fails_the_job(hub):
     idle_with_job(hub)
-    break_the_send(hub, HttpError(502, "bridge is not reachable: timed out"))
+    break_the_send()
     status, body = start(hub)
     assert status == 409 and body["error"] == "send timed out; check the printer before you retry"
     assert hub.app.queue.jobs == []
@@ -224,14 +215,9 @@ def test_two_jobs_with_the_same_name_get_two_share_files(hub):
     hub.setup_printers()
     one, two = hub.sliced(owner=ADMIN, jid="a1b2c3d4e5f6"), hub.sliced(owner=ADMIN, jid="b1b2c3d4e5f6")
     names = []
-    real = hub.app.sender.print_file
-
-    def spy(data):
-        names.append(data["file"])
-        return real(data)
-    hub.s.PRINT = spy
     for jid in (one, two):
         assert hub.req("POST", "/api/jobs/%s/print" % jid, {"confirm": True}, user=ADMIN)[0] == 200
+        names.append(hub.app.sender.result(SERIAL)["last_path"])
     assert len(set(names)) == 2, names
 
 
@@ -240,20 +226,18 @@ def test_a_sent_copy_stays_for_the_printer_picture_until_the_slice_is_sent_again
     hub.setup_printers()
     jid = hub.sliced(owner=ADMIN)
     assert hub.req("POST", "/api/jobs/%s/print" % jid, {"confirm": True}, user=ADMIN)[0] == 200
-    first = next(iter(hub.app.sender.results.values()))["last_path"]
+    first = hub.app.sender.result(SERIAL)["last_path"]
     assert os.path.exists(first)  # integration.wanted and the preview read it while the print runs
     assert hub.req("POST", "/api/jobs/%s/print" % jid, {"confirm": True}, user=ADMIN)[0] == 200
     assert [f for f in os.listdir(hub.s.SHARE) if f.endswith(".gcode.3mf")] == [os.path.basename(
-        next(iter(hub.app.sender.results.values()))["last_path"])]
+        hub.app.sender.result(SERIAL)["last_path"])]
 
 
 def test_a_refused_send_leaves_no_copy(hub):
     import os
 
-    def refuse(data):
-        raise ValueError("model mismatch")
     hub.setup_printers()
     jid = hub.sliced(owner=ADMIN)
-    hub.s.PRINT = refuse
-    assert hub.req("POST", "/api/jobs/%s/print" % jid, {"confirm": True}, user=ADMIN)[0] == 400
+    FakeBridge.printer_extra = {SERIAL: {"print_status": "PREPARE"}}  # the sender refuses a busy printer
+    assert hub.req("POST", "/api/jobs/%s/print" % jid, {"confirm": True}, user=ADMIN)[0] == 409
     assert not [f for f in os.listdir(hub.s.SHARE) if f.endswith(".gcode.3mf")]

@@ -7,5 +7,4 @@ from hubfakes import Hub
 def hub(tmp_path):
     h = Hub(tmp_path)
     yield h
-    h.server.shutdown()
-    h.bridge.shutdown()
+    h.close()

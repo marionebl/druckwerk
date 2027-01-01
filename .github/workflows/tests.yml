@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   tests:
-    # The app image runs Python 3.13 (Debian trixie); the HA integration needs 3.14 (Home Assistant 2026.10).
+    # The HA integration needs 3.14 (Home Assistant 2026.10); the browser test scripts of the image job run on an older one.
     name: Python ${{ matrix.python }}
     strategy:
       fail-fast: false
@@ -43,15 +43,16 @@ jobs:
       - name: Lint
         if: matrix.python == '3.14'
         run: pip install ruff && ruff check custom_components hub tests tools
-      - name: Install (3.13 as in the app image, no Home Assistant)
+      - name: Install (3.13, no Home Assistant)
         if: matrix.python == '3.13'
         run: pip install pytest pillow
       - name: HA integration
         if: matrix.python == '3.14'
         run: python -m pytest tests
-      - name: Slicer server
-        run: python -m pytest hub/slicer
-      - name: Bridge server and plugin download
+      - name: App server, build and unit tests
+        working-directory: hub/server
+        run: cargo fmt --check && cargo test --locked && cargo build --locked
+      - name: Bridge server end to end and plugin download
         run: cd hub/bridge/tests && python -m pytest
       - name: Print queue
         run: python -m pytest -p no:homeassistant -p no:socket hub/queue/tests

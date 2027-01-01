@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from queue_engine import Queue, QueueError
+from rustlink import Queue, QueueError
 
 F = "a.gcode.3mf"
 

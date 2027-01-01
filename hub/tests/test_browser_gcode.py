@@ -5,9 +5,8 @@ import zipfile
 
 import pytest
 
-from hubfakes import ADMIN, OTHER, SERIAL, USER
+from hubfakes import ADMIN, OTHER, SERIAL, USER, FakeBridge
 
-TRAY = {"ams": "0", "id": "0", "type": "PETG", "idx": "GFG02", "name": "PETG HF", "colour": "#ADB1B2"}
 PRESETS = {"model": "H2S", "machine": {"name": "Bambu Lab H2S 0.4 nozzle"}, "process": {q: {"name": q} for q in ("good", "better", "best")},
            "filaments": [{"name": "Generic PETG", "id": "GFG99", "type": "PETG", "n": 9, "config": {}}]}
 GCODE = b"; CHANGE_LAYER\nG1 X1 Y1 E1\n"
@@ -15,12 +14,11 @@ QS = "serial=%s&quality=better&tray=0:0&bed=High%%20Temp%%20Plate&filament=Gener
 
 
 @pytest.fixture
-def web(hub, monkeypatch):
+def web(hub):
     (hub.tmp / "engine" / "presets").mkdir(parents=True)
     (hub.tmp / "engine" / "presets" / "H2S.json").write_text(json.dumps(PRESETS))
-    monkeypatch.setattr(hub.s, "ENGINE", str(hub.tmp / "engine"))
-    monkeypatch.setattr(hub.s, "printers", lambda: [{"serial": SERIAL, "name": "Lab", "model": "H2S", "bed": "High Temp Plate",
-                                                      "qualities": ["good", "better", "best"], "trays": [TRAY], "online": True}])
+    FakeBridge.ams = [{"id": "0", "tray": [{"id": "0", "tray_type": "PETG", "tray_color": "ADB1B2FF", "tray_info_idx": "GFG02",
+                                            "tray_sub_brands": "PETG HF"}]}]
     hub.setup_printers()
     return hub
 

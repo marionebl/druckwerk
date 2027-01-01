@@ -1,4 +1,4 @@
-# Subprocess measurement: the bridge and slicer servers run as child processes of their tests.
+# Subprocess measurement: the slicer server runs as a child process of its tests.
 # Use: COVERAGE_PROCESS_START=$PWD/.coveragerc coverage run -m pytest ...; coverage combine; coverage report
 [run]
 patch = subprocess
@@ -7,7 +7,6 @@ parallel = True
 sigterm = True
 # include (not source) so that it works from any working directory.
 include =
-    */hub/bridge/*
     */hub/slicer/*
 omit =
     */tests/*

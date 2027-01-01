@@ -1,0 +1,90 @@
+{
+ "prompt": "This is a frame from the chamber camera of a 3D printer, taken just before a new print starts. Decide if the build plate (the flat sheet on the bed) is free of objects that the nozzle or the new print could hit. Only count an object of print size: a finished print or part, a tool, a scraper, a tangle of filament, or a purge blob or piece about the size of a fingertip or larger. Ignore dust, specks, small crumbs, thin strings, faint marks, residue, scratches, reflections and the logo or grid printed on the sheet: answer empty when that is all there is. Answer not_empty when you see an object of print size on the plate. Answer unsure only when a part of the plate large enough to hide such an object cannot be seen (too dark, covered, out of frame); a slightly blurred or partly hidden edge alone is not a reason. Also say which kind of build plate this is. First read the printed plate name or marking on the sheet (often near an edge or corner), then judge the surface. Textured PEI has a pebbled, powder-coated grain that sparkles with many tiny highlights; a smooth PEI sheet (marked smooth or high temp) is high_temp. Cool, engineering and supertack plates are told apart by their printed name. Give the confidence high only when you read the name, or for the unmistakable textured PEI grain; a smooth sheet without a readable name is medium at most. Answer unsure when neither the name nor the surface decides it.",
+ "structure": {
+  "plate": {
+   "description": "empty, not_empty or unsure",
+   "required": true,
+   "selector": {
+    "select": {
+     "options": [
+      "empty",
+      "not_empty",
+      "unsure"
+     ]
+    }
+   }
+  },
+  "plate_type": {
+   "description": "the kind of build plate on the bed",
+   "required": true,
+   "selector": {
+    "select": {
+     "options": [
+      "textured_pei",
+      "high_temp",
+      "cool_plate",
+      "engineering",
+      "supertack",
+      "unsure"
+     ]
+    }
+   }
+  },
+  "plate_confidence": {
+   "description": "how sure you are of plate_type",
+   "required": true,
+   "selector": {
+    "select": {
+     "options": [
+      "high",
+      "medium",
+      "low"
+     ]
+    }
+   }
+  },
+  "plate_reason": {
+   "description": "one short sentence: the printed name you read, or what the surface looks like",
+   "required": true,
+   "selector": {
+    "text": {}
+   }
+  },
+  "reason": {
+   "description": "one short sentence on what you see on the plate",
+   "required": true,
+   "selector": {
+    "text": {}
+   }
+  }
+ },
+ "bare": {
+  "description": "yes: the plate is completely free, the listed parts too. no: any listed part is still there",
+  "required": true,
+  "selector": {
+   "select": {
+    "options": [
+     "yes",
+     "no"
+    ]
+   }
+  }
+ },
+ "failed_prompt": "This is a frame from the chamber camera of a 3D printer during a print with several objects. The printer's own camera check reported a possible failure, such as spaghetti (loose strands of filament), an object that came loose or moved, or a blob on the nozzle. The plate is {w} mm wide (x) and {d} mm deep (y); x = 0 is the left edge and y = 0 the front edge, seen from the printer front. The camera looks at the plate from the front. The objects: {objects}. Name the objects that are failing or caused the failure, by their numbers, comma separated, or none when every object looks fine. Name an object only when you see the failure at its place.",
+ "failed_structure": {
+  "failed": {
+   "description": "numbers of the failing objects, comma separated, or none",
+   "required": true,
+   "selector": {
+    "text": {}
+   }
+  },
+  "reason": {
+   "description": "one short sentence on what you see",
+   "required": true,
+   "selector": {
+    "text": {}
+   }
+  }
+ }
+}

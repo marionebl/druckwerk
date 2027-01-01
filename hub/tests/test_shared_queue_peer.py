@@ -1,15 +1,13 @@
 """Shared queue, peer side: a host install and a peer install (two real hub apps) talk through one fake GitHub repo."""
 import json
-import os
 import threading
 from http.server import ThreadingHTTPServer
 
 import pytest
 
 from hubfakes import ADMIN, SERIAL, SERIAL2, USER, Hub
-from plates_inbox import PlatesInbox
-from shared_queue import decode_code
-from test_plates_inbox import REPO, TOKEN, FakeGitHub, plate_bytes, reset_fake
+from rustlink import call
+from test_plates_inbox import REPO, TOKEN, FakeGitHub, PlatesInbox, plate_bytes, reset_fake
 
 
 class OwnInbox(FakeGitHub):
@@ -17,25 +15,24 @@ class OwnInbox(FakeGitHub):
     repo = "peer-owner/peer-plates"
 
 
-def serve(cls, port_holder):
-    server = ThreadingHTTPServer(("127.0.0.1", 0), cls)
-    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
-    port_holder.append(server)
-    return "http://127.0.0.1:%d" % server.server_address[1]
+class Both(FakeGitHub):
+    """One GitHub with both repos."""
+
+    def parse_request(self):
+        fine = super().parse_request()
+        self.__class__ = OwnInbox if fine and self.path.startswith("/repos/%s/" % OwnInbox.repo) else FakeGitHub
+        return fine
 
 
 class Pair:
-    def __init__(self, tmp_path, api, own_api):
+    def __init__(self, tmp_path, api):
         for d in ("peer", "host"):
             (tmp_path / d).mkdir()
         self.peer, self.host = Hub(tmp_path / "peer"), Hub(tmp_path / "host")
-        self.api, self.own_api = api, own_api
+        self.api = api
         self.host.setup_printers()
-        with open(os.path.join(self.host.app.data_dir, "options.json"), "w") as f:
-            json.dump({"plates_repo": REPO, "plates_token": TOKEN}, f)
-        self.box = PlatesInbox(self.host.app, REPO, TOKEN, self.host.app.data_dir, api=api, clock=lambda: self.host.now)
-        self.remotes = self.peer.app.remotes
-        self.remotes.api = api
+        self.box = PlatesInbox(self.host, REPO, TOKEN, api)
+        self.peer.restart(HUB_GITHUB_URL=api)
 
     def pair(self, approval=True):
         """The host adds the peer and a grant, the peer pastes the code; returns the peer's id."""
@@ -52,7 +49,7 @@ class Pair:
         self.box.poll()
 
     def peer_poll(self):
-        self.remotes.poll()
+        self.peer.app.hook("remotes_poll")
 
     def shown(self):
         st, out = self.peer.req("GET", "/api/remote-printers", user=ADMIN)
@@ -69,14 +66,13 @@ def pair(tmp_path, monkeypatch):
     monkeypatch.setenv("no_proxy", "127.0.0.1")
     reset_fake()
     reset_fake(OwnInbox)
-    servers = []
-    p = Pair(tmp_path, serve(FakeGitHub, servers), serve(OwnInbox, servers))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Both)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    p = Pair(tmp_path, "http://127.0.0.1:%d" % server.server_address[1])
     yield p
-    for s in servers:
-        s.shutdown()
-    for h in (p.peer, p.host):
-        h.server.shutdown()
-        h.bridge.shutdown()
+    server.shutdown()
+    p.peer.close()
+    p.host.close()
 
 
 def test_a_peer_sends_a_plate_and_cancels_it_end_to_end(pair):
@@ -86,8 +82,7 @@ def test_a_peer_sends_a_plate_and_cancels_it_end_to_end(pair):
     [rp] = pair.shown()
     assert (rp["serial"], rp["host"], rp["repo"], rp["state"]["model"], rp["sent"], rp["requests"]) == (SERIAL, "Druckwerk", REPO, "H2S", [], [])
     assert rp["peer"] == "mario" and rp["state"]["queue"] == [] and code["code"] not in json.dumps(rp)
-    assert pair.peer.s.extra_printers() == pair.peer.app.remote_slicer_printers()  # the slicer lists it, so the profile follows its model
-    [shared] = pair.peer.app.remote_slicer_printers()
+    shared = pair.peer.app.hook("slicer_printers")[-1]  # the slicer lists it, so the profile follows its model
     assert (shared["model"], shared["trays"], shared["online"]) == ("H2S", [], rp["state"]["online"] is True) and shared["bed"]
 
     st, sent = pair.send()
@@ -157,12 +152,12 @@ def test_only_an_admin_of_the_peer_can_send_or_ask(pair):
     assert pair.peer.req("POST", "/api/remote-printers/%s/jobs/aaaaaaaaaaaa/move" % SERIAL, {"position": 0}, user=USER)[0] == 403
     for method, path in (("GET", "/api/remote-printers"), ("GET", "/api/remotes")):
         assert pair.peer.req(method, path, user=USER)[0] == 403
-    assert len(FakeGitHub.made) == n and pair.remotes.sent == [] and pair.remotes.asked == []
+    assert len(FakeGitHub.made) == n and all(r["sent"] == [] and r["requests"] == [] for r in pair.shown())
 
 
 def test_remotes_route_never_returns_token_or_secret(pair):
     made = pair.pair()
-    secret = decode_code(made["code"])["secret"]
+    secret = call("peers.decode_code", made["code"])["secret"]
     st, listed = pair.peer.req("GET", "/api/remotes", user=ADMIN)
     text = json.dumps(listed)
     assert st == 200 and [(r["repo"], r["host"], r["peer"]) for r in listed] == [(REPO, "Druckwerk", "mario")]
@@ -181,7 +176,8 @@ def test_a_plates_inbox_plate_for_a_shared_printer_is_forwarded_signed(pair, tmp
     push_own = lambda: OwnInbox.tree.update({  # noqa: E731
         "plates/aa11/cube.gcode.3mf": plate_bytes(tmp_path), "plates/aa11/job.json": json.dumps({"printer": SERIAL, "name": "Agent cube"}).encode()})
     push_own()
-    inbox = PlatesInbox(pair.peer.app, OwnInbox.repo, TOKEN, pair.peer.app.data_dir, api=pair.own_api)
+    inbox = PlatesInbox(pair.peer, OwnInbox.repo, TOKEN, pair.api)
+    pair.peer_poll()  # the restart forgot the state of the shared printer
     assert inbox.poll() == 1, inbox.last_error
     assert OwnInbox.tree == {} and pair.peer.app.queue.jobs == []  # removed from its own inbox, nothing queued locally
     [folder] = {p.split("/")[1] for p in FakeGitHub.tree if p.startswith("plates/")}

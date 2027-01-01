@@ -81,7 +81,7 @@ def test_unknown_or_inactive_user_is_403_with_a_rule(hub):
         assert st == 403 and body["error"].startswith("rule: act-as user"), body
         assert act(hub, "POST", "/api/queue", {"file": "a.gcode.3mf", "target": SERIAL}, uid)[0] == 403
     hub.ha.users = [dict(u, is_active=False) if u["id"] == USER else u for u in hub.ha.users]
-    hub.app._cache.clear()
+    hub.app.clear_cache()
     assert act(hub, "GET", "/api/queue", None, USER)[0] == 403
 
 

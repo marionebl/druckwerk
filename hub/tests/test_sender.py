@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from hubfakes import GCODE, SERIAL, FakeBridge, make_3mf
+from hubfakes import GCODE, SERIAL, FakeBridge, make_3mf, unreachable
 
 
 @pytest.fixture
@@ -101,15 +101,14 @@ def test_the_bridge_error_text_reaches_the_caller_and_the_sensor(hub):
     r = hub.app.sender.result(SERIAL)
     assert (r["result"], r["last_error"], r["last_path"]) == ("error", "cloud says no", None)
     FakeBridge.post_answer = {"/api/print": (500, {"other": 1})}
-    assert run(hub)[1]["error"] == "Add-on answered HTTP 500: {'other': 1}"
+    assert run(hub)[1]["error"] == "Add-on answered HTTP 500: {\"other\":1}"
     FakeBridge.post_answer = {"/api/print": (200, {"result": "weird"})}
     assert run(hub)[0] == 502
 
 
-def test_an_unreachable_bridge_is_reported(hub, monkeypatch):
+def test_an_unreachable_bridge_is_reported(hub):
     put(hub)
-    monkeypatch.setattr(hub.app, "bridge_printers", lambda: [{"serial": SERIAL, "dev_product_name": "H2S"}])
-    hub.app.bridge = ("127.0.0.1", 1)
+    FakeBridge.before = lambda method, path: unreachable(path, "/api/print")
     status, body = run(hub)
     assert status == 502 and body["error"].startswith("Add-on not reachable: ")
     assert hub.app.sender.result(SERIAL)["result"] == "error"

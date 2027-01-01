@@ -1,15 +1,16 @@
 """The generic integration: entity table, state, files, upload, camera, image, light, re-read."""
+import hashlib
 import io
 import json
 import os
 import re
+import socket
 import zipfile
 
 import pytest
 
-import actions
-import files
 from hubfakes import ADMIN, REPO, SERIAL, SERIAL2, USER, FakeBridge, make_3mf
+from rustlink import call
 
 
 @pytest.fixture
@@ -61,11 +62,11 @@ def test_entity_descriptors_say_where_state_lives_and_what_buttons_do(hub):
     assert table["reread_slot_1"]["icon"] == "mdi:nfc-search-variant" and "button" == table["reread_slot_4"]["platform"]
 
 
-def test_the_revision_covers_the_entities_and_the_api_version_stays_1(hub, monkeypatch):
+def test_the_revision_covers_the_entities_and_the_api_version_stays_1(hub):
     first = get(hub, "/api/integration/manifest")[1]
     assert first["api_version"] == 1
-    monkeypatch.setattr(actions, "ENTITIES", [dict(e, name=e["name"] + "!") for e in actions.ENTITIES])
-    assert get(hub, "/api/integration/manifest")[1]["revision"] != first["revision"]
+    body = {k: v for k, v in first.items() if k != "revision"}
+    assert body["entities"] and first["revision"] == hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:12]
 
 
 # ---- state
@@ -76,7 +77,7 @@ def test_state_is_internal_only(hub):
 
 def test_state_lists_the_bridge_printers_with_the_revision(hub):
     body = state(hub)
-    assert body["manifest_revision"] == actions.manifest_revision()
+    assert body["manifest_revision"] == call("manifest")["revision"]
     assert sorted(body["printers"]) == [SERIAL, SERIAL2]
     p = body["printers"][SERIAL]
     assert (p["name"], p["model"]) == ("Lab", "H2S")
@@ -140,7 +141,7 @@ def test_upload_stores_the_file_and_answers_name_size_and_hash(hub):
 @pytest.mark.parametrize("data,text", [
     (b"not a zip", "Body is not a 3MF (zip) file."),
     (zip_bytes({"Metadata/other.txt": "x"}), "The 3MF has no sliced plate (Metadata/plate_N.gcode); export it as .gcode.3mf."),
-])
+], ids=["not a zip", "not sliced"])
 def test_upload_refuses_a_body_that_is_not_a_sliced_3mf(hub, data, text):
     status, body = upload(hub, "x.gcode.3mf", data)
     assert (status, body["error"]) == (400, text)
@@ -154,11 +155,14 @@ def test_upload_refuses_a_bad_name(hub, name):
     assert list((hub.media / "druckwerk").iterdir()) == []
 
 
-def test_upload_limit_is_64_mb(hub, monkeypatch):
-    assert files.MAX_UPLOAD == 64 * 1024 * 1024
-    monkeypatch.setattr(files, "MAX_UPLOAD", 100)
-    status, body = upload(hub, "x.gcode.3mf", b"x" * 101)
-    assert (status, body["error"]) == (413, "File too large (limit 100 bytes).")
+def test_upload_limit_is_64_mb(hub):
+    size = 64 * 1024 * 1024
+    with socket.create_connection(("127.0.0.1", hub.port)) as c:  # only the header: a length is enough to refuse it
+        head = "PUT /api/upload/x.gcode.3mf HTTP/1.1\r\nX-Hub-Secret: %s\r\nContent-Length: %d\r\n\r\n"
+        c.sendall((head % (hub.app.secret, size + 1)).encode())
+        c.shutdown(socket.SHUT_WR)
+        answer = c.makefile("rb").read().decode()
+    assert answer.split()[1] == "413" and "File too large (limit %d bytes)." % size in answer
     assert upload(hub, "x.gcode.3mf", b"")[0] == 411
 
 
@@ -192,7 +196,7 @@ def test_snapshot_is_proxied_while_online_and_a_placeholder_while_offline(hub):
     status, body = get(hub, "/api/integration/printers/%s/snapshot" % SERIAL)
     assert status == 200 and body == b"FRAME:/api/camera/%s/snapshot" % SERIAL.encode()
     status, body = get(hub, "/api/integration/printers/%s/snapshot" % SERIAL2)
-    with open(os.path.join(REPO, "hub", "offline.jpg"), "rb") as f:
+    with open(os.path.join(REPO, "hub", "server", "src", "hub", "offline.jpg"), "rb") as f:
         assert (status, body) == (200, f.read())
     assert get(hub, "/api/integration/printers/NOPE/snapshot")[0] == 404
     assert hub.req("GET", "/api/integration/printers/%s/snapshot" % SERIAL, user=ADMIN)[0] == 403
@@ -250,14 +254,14 @@ def test_the_picture_follows_the_last_sent_file_and_then_the_printers_task(hub):
     make_3mf(base / "other.gcode.3mf")
     make_3mf(base / "sub" / "other.gcode.3mf")
     with_task(hub, "other")
-    hub.app._cache.clear()
+    hub.app.clear_cache()
     cur2 = me(hub)["current_print"]
     assert cur2["file_path"] == str(base / "other.gcode.3mf") and cur2["token"] != cur["token"]
     # an unknown task name has no file; an unknown task state falls back to the last sent file
     with_task(hub, "nothing here")
     assert me(hub)["current_print"] == {"token": None, "file_path": None, "has_preview": False}
     FakeBridge.status_fail = {SERIAL}  # the bridge cannot say, and no earlier status is kept
-    hub.app._cache.clear()
+    hub.app.clear_cache()
     assert me(hub)["current_print"]["file_path"] == sent
 
 

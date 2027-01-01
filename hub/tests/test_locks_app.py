@@ -2,7 +2,7 @@
 import threading
 import time
 
-from hubfakes import ADMIN, SERIAL, USER, wait_threads
+from hubfakes import ADMIN, SERIAL, USER, FakeBridge
 
 LIMIT = 0.5  # seconds a read may take while a slow call runs
 
@@ -20,16 +20,15 @@ def timed(hub, path, secret=False):
     return status, time.time() - t0
 
 
-def blocker(owner, name):
-    """Replace owner.<name> by a function that waits for `release` before it calls the real one."""
+def blocker(path):
+    """The bridge waits for `release` before it answers a call to this path."""
     inside, release = threading.Event(), threading.Event()
-    real = getattr(owner, name)
 
-    def slow(*a, **kw):
-        inside.set()
-        release.wait(15)
-        return real(*a, **kw)
-    setattr(owner, name, slow)
+    def slow(method, asked):
+        if asked.startswith(path):
+            inside.set()
+            release.wait(15)
+    FakeBridge.before = slow
     return inside, release
 
 
@@ -43,7 +42,7 @@ def queue_two(hub):
 
 def test_queue_and_events_answer_while_start_next_sends(hub):
     queue_two(hub)
-    inside, release = blocker(hub.app.queue, "send_print")
+    inside, release = blocker("/api/print")
     t, out = in_thread(hub.req, "POST", "/api/printers/%s/start-next" % SERIAL, {"plate_clear": True}, user=ADMIN)
     assert inside.wait(5)
     results = [timed(hub, "/api/queue"), timed(hub, "/api/events", secret=True)]
@@ -72,7 +71,7 @@ def test_queue_and_events_answer_while_a_finished_job_settles(hub):
     hub.req("POST", "/api/printers/%s/start-next" % SERIAL, {"plate_clear": True}, user=ADMIN)
     hub.set_print(stg_cur=4)
     hub.app.tick_all()
-    inside, release = blocker(hub.app, "printer_spools")
+    inside, release = blocker("/api/filament")
     hub.set_print(gcode_state="FINISH")
     t, _ = in_thread(hub.app.tick_all)
     assert inside.wait(5)
@@ -88,13 +87,13 @@ def test_queue_and_events_answer_while_a_finished_job_settles(hub):
 
 def test_a_blocked_send_from_the_notification_does_not_stop_the_next_event(hub):
     queue_two(hub)
-    inside, release = blocker(hub.app.queue, "send_print")
+    inside, release = blocker("/api/print")
     t0 = time.time()
     jid = hub.app.queue.jobs[0]["id"]
-    hub.app.notifier.pushed[(SERIAL, jid)] = hub.now  # as the notification of a finished job records it
+    hub.app.notifier.pushed(SERIAL, jid)  # as the notification of a finished job records it
     hub.app.notifier.on_action({"action": "DRUCKWERK_START_%s_%s" % (SERIAL, jid)}, ADMIN)
     assert time.time() - t0 < LIMIT  # on_action returned while the send still runs
     assert inside.wait(5)
     release.set()
-    wait_threads("druckwerk-start")
+    hub.app.wait_idle()
     assert [j["state"] for j in hub.app.queue.jobs] == ["starting", "queued"]
