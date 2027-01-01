@@ -11,10 +11,46 @@ import pytest
 
 from hubfakes import ADMIN, GCODE, SERIAL, SERIAL2, USER, make_3mf
 from test_review_routes import FACTS, make_variant
-from plates_inbox import MAX_BYTES, PlatesInbox, load_options
-from shared_queue import plate_message, request_message, sha256_hex, sign
+from rustlink import call
 
 REPO, TOKEN = "fake-owner/fake-plates", "fake-token-123"
+MAX_BYTES = 100 << 20
+
+
+def sha256_hex(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def plate_message(*fields):
+    return call("peers.plate_message", *fields)
+
+
+def request_message(*fields):
+    return call("peers.request_message", *fields)
+
+
+def sign(secret, message):
+    return call("peers.sign", secret, message)
+
+
+class PlatesInbox:
+    """The hub's plates inbox after a restart with these options."""
+
+    def __init__(self, hub, repo, token, api):
+        self.hub = hub
+        with open(os.path.join(hub.app.data_dir, "options.json"), "w") as f:
+            json.dump({"plates_repo": repo, "plates_token": token}, f)
+        hub.restart(HUB_GITHUB_URL=api)
+
+    def poll(self):
+        return self.hub.app.hook("inbox_poll")
+
+    def status(self):
+        return self.hub.req("GET", "/api/setup", user=ADMIN)[1]["plates_inbox"]
+
+    @property
+    def last_error(self):
+        return self.status()["last_error"]
 
 
 class FakeGitHub(BaseHTTPRequestHandler):
@@ -188,7 +224,7 @@ def plate_bytes(tmp_path, gcode=GCODE):
 def inbox(hub, gh, token=TOKEN):
     if not hub.app.registry.all():
         hub.setup_printers()
-    return PlatesInbox(hub.app, REPO, token, hub.app.data_dir, api=gh)
+    return PlatesInbox(hub, REPO, token, gh)
 
 
 def push(tmp_path, id="p1", name="cube.gcode.3mf", meta=None, data=None):
@@ -239,7 +275,7 @@ def test_same_id_twice_gives_one_job_even_when_the_delete_failed(hub, gh, tmp_pa
     assert len(FakeGitHub.tree) == 1
     assert box.poll() == 0  # still listed, taken: no second job
     FakeGitHub.delete_fail = False
-    box2 = PlatesInbox(hub.app, REPO, TOKEN, hub.app.data_dir, api=gh)  # a restart keeps the taken ids
+    box2 = PlatesInbox(hub, REPO, TOKEN, gh)  # a restart keeps the taken ids
     assert box2.poll() == 0
     assert len(hub.app.queue.jobs) == 1 and FakeGitHub.tree == {}
 
@@ -286,9 +322,9 @@ def test_no_token_means_no_requests(hub, gh, tmp_path):
 
 
 def test_github_down_or_wrong_token_is_an_error_not_a_crash(hub, gh, tmp_path):
-    box = PlatesInbox(hub.app, REPO, "wrong", hub.app.data_dir, api=gh)
+    box = PlatesInbox(hub, REPO, "wrong", gh)
     assert box.poll() == 0 and "401" in box.status()["last_error"] and "wrong" not in box.status()["last_error"]
-    box = PlatesInbox(hub.app, REPO, TOKEN, hub.app.data_dir, api="http://127.0.0.1:9")
+    box = PlatesInbox(hub, REPO, TOKEN, "http://127.0.0.1:9")
     assert box.poll() == 0 and box.status()["last_error"]
 
 
@@ -298,13 +334,13 @@ def test_empty_repo_is_fine(hub, gh):
 
 
 def test_options_come_from_options_json(tmp_path):
-    assert load_options(str(tmp_path)) == {"repo": "marionebl/druckwerk-plates", "token": ""}
+    assert call("inbox.options", str(tmp_path)) == {"repo": "marionebl/druckwerk-plates", "token": ""}
     (tmp_path / "options.json").write_text(json.dumps({"plates_repo": "a/b", "plates_token": "t"}))
-    assert load_options(str(tmp_path)) == {"repo": "a/b", "token": "t"}
+    assert call("inbox.options", str(tmp_path)) == {"repo": "a/b", "token": "t"}
 
 
 def test_setup_shows_inbox_status(hub, gh):
-    hub.app.plates_inbox = inbox(hub, gh)
+    inbox(hub, gh)
     st, body = hub.req("GET", "/api/setup", user="u-admin")
     assert body["plates_inbox"]["enabled"] is True and "token" not in json.dumps(body["plates_inbox"])
 
@@ -338,7 +374,6 @@ STATE = "printers/%s/state.json" % SERIAL
 def host_with_peer(hub, gh, approval=False, grant=True):
     """An inbox on a host that has the peer Tillmann (and by default a grant for him on the first printer)."""
     box = inbox(hub, gh)
-    box.clock = lambda: hub.now
     peer = hub.app.peers.add("Tillmann")
     if grant:
         hub.app.grants.add("peer:" + peer["peer"], SERIAL, needs_approval=approval)
@@ -415,7 +450,7 @@ def test_a_signed_plate_without_approval_is_queued(hub, gh, tmp_path):
 def test_a_signed_plate_for_a_printer_without_a_peer_grant_is_rejected(hub, gh, tmp_path):
     box, peer = host_with_peer(hub, gh)
     hub.owner("u-other", SERIAL)  # a fallback to the printer owner would accept it
-    hub.app.grants.items.clear()
+    hub.app.grants.clear()
     push_signed(tmp_path, peer)
     assert box.poll() == 0 and hub.app.queue.jobs == []
     assert "plates/%s/cube.gcode.3mf" % FOLDER in FakeGitHub.tree
@@ -548,7 +583,7 @@ def test_state_json_is_written_at_most_once_a_minute_and_every_15_minutes(hub, g
 def test_state_json_is_replaced_with_the_current_sha_after_a_restart(hub, gh, tmp_path):
     box, peer = host_with_peer(hub, gh)
     box.poll()
-    box2 = PlatesInbox(hub.app, REPO, TOKEN, hub.app.data_dir, api=gh, clock=lambda: hub.now)  # forgets the sha it had
+    box2 = PlatesInbox(hub, REPO, TOKEN, gh)  # forgets the sha it had
     box2.poll()
     assert FakeGitHub.puts == [STATE, STATE]
 
@@ -564,8 +599,7 @@ def test_no_peers_means_no_state_and_no_request_listing(hub, gh, tmp_path):
 def test_peers_api_never_returns_the_secret_and_needs_an_ha_admin(hub):
     st, made = hub.req("POST", "/api/peers", {"name": "Tillmann"}, user="u-admin")
     assert st == 200 and made["peer"] == "tillmann" and made["code"].startswith("dwpeer1.")
-    from shared_queue import decode_code
-    code = decode_code(made["code"])
+    code = call("peers.decode_code", made["code"])
     assert code["peer"] == "tillmann" and code["host"] == "Druckwerk" and code["repo"] == "marionebl/druckwerk-plates" and code["secret"]
     st, listed = hub.req("GET", "/api/peers", user="u-admin")
     assert st == 200 and [p["peer"] for p in listed] == ["tillmann"] and code["secret"] not in json.dumps(listed) and "secret" not in listed[0]
@@ -588,9 +622,8 @@ def test_deleting_a_peer_removes_it_and_its_grants(hub):
 
 
 def test_a_peer_is_never_an_admin(hub):
-    from queue_access import Caller
     peer = hub.app.peers.add("Tillmann")
-    assert hub.app.access.is_global_admin(Caller("peer:" + peer["peer"], "Tillmann", "Tillmann")) is False
+    assert hub.app.hook("is_global_admin", "peer:" + peer["peer"]) is False
 
 
 # plate review: variants in job.json

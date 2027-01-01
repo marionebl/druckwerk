@@ -1,4 +1,5 @@
 """Plate planning in the app: the queue view, the plate routes, the plate check and a print Druckwerk did not start."""
+import json
 import os
 import time
 
@@ -6,17 +7,18 @@ import pytest
 
 import externals
 
-from hubfakes import ADMIN, SERIAL, USER, st
+from hubfakes import ADMIN, REPO, SERIAL, USER, st
 from test_autostart import AI, ai_calls, armed_job, job_now, model_says, run
 from test_plate_layout import FIXTURE, make_3mf
 from test_plate_plan import scaled
 from test_notify import push
 
 
+VISION = json.load(open(os.path.join(REPO, "hub", "server", "src", "hub", "vision.json")))
+
+
 @pytest.fixture
-def hub(hub, monkeypatch):
-    import autostart
-    monkeypatch.setattr(autostart, "LIGHT_SETTLE", 0)
+def hub(hub):
     hub.setup_printers()
     p = hub.app.registry.get(SERIAL)
     hub.app.registry.put(SERIAL, **{k: p[k] for k in p if k not in ("serial", "beside_parts")}, beside_parts=True)
@@ -191,19 +193,18 @@ def test_auto_start_with_a_bare_plate_resets_the_plate_and_plans_again(hub):
 
 
 def test_auto_start_without_parts_uses_the_plain_prompt_and_an_empty_answer_resets_the_plate(hub):
-    import autostart
     model_says(hub, "empty")
     armed_job(hub, "a")
     measured(hub)
     run(hub)
     (_, _, data), = ai_calls(hub)
-    assert data["instructions"] == autostart.PROMPT and "bare" not in data["structure"]
+    assert data["instructions"] == VISION["prompt"] and "bare" not in data["structure"]
     assert hub.app.plates.plate(SERIAL)["state"] == "empty"
 
 
-def test_auto_start_waits_while_the_footprint_is_measured_and_parts_are_on_the_plate(hub, monkeypatch):
+def test_auto_start_waits_while_the_footprint_is_measured_and_parts_are_on_the_plate(hub):
     hub.app.plates.set_state(SERIAL, "parts", "x", [{"job_id": "x", "name": "x", "hull": [[1, 1], [9, 1], [9, 9]], "z": 4}])
-    monkeypatch.setattr(hub.app.plates, "_work", lambda: None)
+    hub.app.plates.stop_measuring()
     model_says(hub, "empty")
     job = armed_job(hub, "a")
     run(hub)

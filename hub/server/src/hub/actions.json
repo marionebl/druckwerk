@@ -1,0 +1,1140 @@
+{
+ "api_version": 1,
+ "prompt": "Druckwerk manages 3D printers: printer status, the print queue and starting prints.\nRules:\n- You act as the signed-in Home Assistant user. Home Assistant admins and printer owners are admins of their printers.\n  Users may add jobs on printers they have an active grant for (some grants need an admin's approval), cancel their own jobs\n  and reorder only within their own queue slots. Only admins skip, move, approve, reject, retry and start jobs. A refusal\n  starting with \"rule:\" is final; tell the person, do not try another way round.\n- For a positioned 3MF use druckwerk_slice once, then poll druckwerk_get_slice_results. Share the review_path\n  and warnings with the person. The plate already awaits review. Do not add it again or approve it for the person.\n- Typical flow: druckwerk_get_printers (serial, AMS trays as unit:slot), druckwerk_add_to_queue with the sliced file\n  name. Adding to the queue never starts a print.\n- Never start a print on your own. Before druckwerk_start_next or druckwerk_start_job, show the person the sliced plate\n  review and a current camera snapshot (druckwerk_camera_snapshot), ask whether the plate is clear and the print may\n  start, and call only after an explicit yes, with plate_clear and confirmed_by_person both true. Without both the call is refused.\n- Printers are named by serial number, printer name or device id. Job ids are 12 hex characters.\n",
+ "confirm": "Starting a print needs plate_clear: true and confirmed_by_person: true. Show the person the sliced plate review and a current camera snapshot (druckwerk.camera_snapshot), ask them to confirm the plate is clear and the print may start, and call again only after an explicit yes.",
+ "variant": {
+  "type": "object",
+  "required": [
+   "id",
+   "file"
+  ],
+  "properties": {
+   "id": {
+    "type": "string"
+   },
+   "label": {
+    "type": "string"
+   },
+   "file": {
+    "type": "string"
+   }
+  },
+  "additionalProperties": false
+ },
+ "options": {
+  "timelapse": {
+   "kind": "bool"
+  },
+  "use_ams": {
+   "kind": "bool"
+  },
+  "vibration_cali": {
+   "kind": "bool"
+  },
+  "layer_inspect": {
+   "kind": "bool"
+  },
+  "ext_change_assist": {
+   "kind": "bool"
+  },
+  "quiet": {
+   "kind": "bool"
+  },
+  "bed_leveling": {
+   "kind": "tri"
+  },
+  "flow_cali": {
+   "kind": "tri"
+  },
+  "nozzle_offset_cali": {
+   "kind": "tri"
+  },
+  "bed_type": {
+   "kind": "enum",
+   "values": [
+    "auto",
+    "cool_plate",
+    "eng_plate",
+    "hot_plate",
+    "textured_plate",
+    "supertack_plate",
+    "3d_effect_plate"
+   ]
+  }
+ },
+ "actions": {
+  "slice": {
+   "title": "Slice for plate review",
+   "description": "Slice one positioned 3MF for review. HA admins only.",
+   "response": "only",
+   "serial_fields": [
+    "printer"
+   ],
+   "fields": {
+    "printer": {
+     "kind": "string",
+     "title": "Printer",
+     "description": "Local printer serial.",
+     "required": true,
+     "selector": {
+      "text": {}
+     },
+     "tool": "Local printer serial"
+    },
+    "file": {
+     "kind": "string",
+     "title": "Model",
+     "description": "Unsliced 3MF file name.",
+     "required": true,
+     "selector": {
+      "text": {}
+     },
+     "tool": "Positioned .3mf name in the share or media list, or name for inline data"
+    },
+    "model_base64": {
+     "kind": "string",
+     "title": "Inline model",
+     "description": "Optional base64 3MF.",
+     "selector": {
+      "text": {}
+     },
+     "tool": "Optional base64 model instead of reading the file, 512 KiB request limit"
+    },
+    "material": {
+     "kind": "string",
+     "title": "Material",
+     "description": "Generic filament type.",
+     "required": true,
+     "selector": {
+      "text": {}
+     },
+     "tool": "Generic type, e.g. PETG"
+    },
+    "quality": {
+     "kind": "string",
+     "title": "Quality",
+     "description": "Process preset.",
+     "default": "better",
+     "selector": {
+      "text": {}
+     },
+     "tool": "good, better or best"
+    },
+    "bed": {
+     "kind": "string",
+     "title": "Plate",
+     "description": "Build plate preset.",
+     "default": "Textured PEI Plate",
+     "selector": {
+      "text": {}
+     },
+     "tool": "Exact plate preset"
+    }
+   }
+  },
+  "get_slice": {
+   "title": "Slice result",
+   "description": "Read your slice and its review path.",
+   "response": "only",
+   "serial_fields": [],
+   "fields": {
+    "slice_id": {
+     "kind": "string",
+     "title": "Slice ID",
+     "description": "ID returned by slice.",
+     "required": true,
+     "selector": {
+      "text": {}
+     },
+     "tool": "slice_id returned by druckwerk_slice"
+    }
+   }
+  },
+  "print_file": {
+   "title": "Print file",
+   "description": "Sends a .gcode.3mf file to a printer as a cloud print through the add-on.",
+   "response": "optional",
+   "serial_fields": [
+    "device_id"
+   ],
+   "fields": {
+    "device_id": {
+     "kind": "string",
+     "title": "Printer",
+     "description": "Printer device, as registered by the printer integration.",
+     "selector": {
+      "device": {
+       "filter": [
+        {
+         "manufacturer": "Bambu Lab"
+        }
+       ]
+      }
+     }
+    },
+    "serial": {
+     "kind": "string",
+     "title": "Serial",
+     "description": "Printer serial number, used when no device is given.",
+     "example": "0000TEST0000001",
+     "selector": {
+      "text": {}
+     }
+    },
+    "file": {
+     "kind": "string",
+     "title": "File",
+     "description": "Path relative to /media/druckwerk, or an absolute path under /media or /share.",
+     "required": true,
+     "example": "benchy.gcode.3mf",
+     "selector": {
+      "text": {}
+     }
+    },
+    "timelapse": {
+     "kind": "bool",
+     "title": "Timelapse",
+     "description": "Record a timelapse.",
+     "default": false,
+     "selector": {
+      "boolean": {}
+     }
+    },
+    "bed_leveling": {
+     "kind": "tri",
+     "title": "Bed leveling",
+     "description": "Level the bed before printing: on, off or auto (the printer decides).",
+     "default": "on",
+     "selector": {
+      "select": {
+       "options": [
+        "on",
+        "off",
+        "auto"
+       ]
+      }
+     }
+    },
+    "use_ams": {
+     "kind": "bool",
+     "title": "Use AMS",
+     "description": "Use the AMS filament mapping.",
+     "default": true,
+     "selector": {
+      "boolean": {}
+     }
+    },
+    "flow_cali": {
+     "kind": "tri",
+     "title": "Flow dynamics calibration",
+     "description": "Calibrate the flow before printing: on, off or auto. Left out, the bridge keeps its default (on).",
+     "advanced": true,
+     "selector": {
+      "select": {
+       "options": [
+        "on",
+        "off",
+        "auto"
+       ]
+      }
+     }
+    },
+    "vibration_cali": {
+     "kind": "bool",
+     "title": "Vibration calibration",
+     "description": "Run the vibration (resonance) calibration. Left out, the bridge keeps its default (on).",
+     "advanced": true,
+     "selector": {
+      "boolean": {}
+     }
+    },
+    "layer_inspect": {
+     "kind": "bool",
+     "title": "First layer inspection",
+     "description": "Inspect the first layer with the printer camera. Left out: off.",
+     "advanced": true,
+     "selector": {
+      "boolean": {}
+     }
+    },
+    "nozzle_offset_cali": {
+     "kind": "tri",
+     "title": "Nozzle offset calibration",
+     "description": "Calibrate the nozzle offset: on, off or auto. For printers with two nozzles. Left out: off.",
+     "advanced": true,
+     "selector": {
+      "select": {
+       "options": [
+        "off",
+        "on",
+        "auto"
+       ]
+      }
+     }
+    },
+    "bed_type": {
+     "kind": "enum",
+     "title": "Plate type",
+     "description": "The build plate in the printer. auto means the file decides. Left out: auto.",
+     "advanced": true,
+     "selector": {
+      "select": {
+       "options": [
+        "auto",
+        "cool_plate",
+        "eng_plate",
+        "hot_plate",
+        "textured_plate",
+        "supertack_plate",
+        "3d_effect_plate"
+       ]
+      }
+     },
+     "values": [
+      "auto",
+      "cool_plate",
+      "eng_plate",
+      "hot_plate",
+      "textured_plate",
+      "supertack_plate",
+      "3d_effect_plate"
+     ]
+    },
+    "ext_change_assist": {
+     "kind": "bool",
+     "title": "External spool change assist",
+     "description": "Let the printer help when you change the external spool. Left out: off.",
+     "advanced": true,
+     "selector": {
+      "boolean": {}
+     }
+    },
+    "force": {
+     "kind": "bool",
+     "title": "Force",
+     "description": "Send even if the printer is running or paused.",
+     "default": false,
+     "selector": {
+      "boolean": {}
+     }
+    }
+   }
+  },
+  "get_printers": {
+   "title": "Get printers",
+   "description": "Returns the printers you may use: status, progress, remaining time and end time, layer, temperatures, AMS trays (unit and slot, type, colour, remaining), HMS errors, the current job and the queue length. Read-only. The serial and the AMS trays feed the other actions.",
+   "response": "only",
+   "serial_fields": [
+    "printer"
+   ],
+   "fields": {
+    "printer": {
+     "kind": "string",
+     "title": "Printer",
+     "description": "Only this printer: serial number, printer name or device id. Empty returns all printers you may use.",
+     "tool": "Only this printer: serial or name",
+     "example": "Lab H2S",
+     "selector": {
+      "text": {}
+     }
+    }
+   }
+  },
+  "get_queue": {
+   "title": "Get queue",
+   "description": "Returns the print queue: waiting jobs per printer serial and for \"any\" (each with its 0-based position, as reorder_job takes it), jobs that wait for approval, running jobs and optionally the latest finished jobs. Read-only.",
+   "response": "only",
+   "serial_fields": [],
+   "fields": {
+    "history_limit": {
+     "kind": "int",
+     "title": "History limit",
+     "description": "How many finished jobs to include, newest first. 0 for none.",
+     "tool": "Finished jobs to include, 0 to 50",
+     "default": 0,
+     "selector": {
+      "number": {
+       "min": 0,
+       "max": 50,
+       "mode": "box"
+      }
+     },
+     "min": 0,
+     "max": 50
+    }
+   }
+  },
+  "add_to_queue": {
+   "title": "Add to queue",
+   "description": "Adds a job to the print queue; it does not start a print. The file is a sliced .gcode.3mf that is already in the share. A person who needs approval creates a job that waits for an admin. Starting is a separate step that needs the person's confirmation.",
+   "response": "optional",
+   "serial_fields": [
+    "target"
+   ],
+   "fields": {
+    "file": {
+     "kind": "string",
+     "title": "File",
+     "description": "Name of a sliced .gcode.3mf in the share, or an absolute path under /media or /share to one. Ignored when variants are given (then use the default variant's file).",
+     "tool": "Sliced .gcode.3mf name in the share; with variants use the default variant's file",
+     "required": true,
+     "example": "benchy_better_h2s.gcode.3mf",
+     "selector": {
+      "text": {}
+     }
+    },
+    "target": {
+     "kind": "string",
+     "title": "Target",
+     "description": "Printer serial number or name, or \"any\" for the first free printer of the model.",
+     "tool": "Printer serial or name, or any",
+     "default": "any",
+     "selector": {
+      "text": {}
+     }
+    },
+    "model": {
+     "kind": "string",
+     "title": "Model",
+     "description": "Printer model for target \"any\", for example H2S. Needed when the printers have different models.",
+     "tool": "Printer model for target any, e.g. H2S",
+     "example": "H2S",
+     "selector": {
+      "text": {}
+     }
+    },
+    "options": {
+     "kind": "options",
+     "title": "Options",
+     "description": "Print options: timelapse, use_ams, vibration_cali, layer_inspect, ext_change_assist, quiet (silent speed level: half speed, about twice the print time) as booleans; bed_leveling, flow_cali, nozzle_offset_cali as true, false or auto; bed_type as auto, cool_plate, eng_plate, hot_plate, textured_plate, supertack_plate or 3d_effect_plate.",
+     "tool": "Print options: timelapse, use_ams, vibration_cali, layer_inspect, ext_change_assist, quiet (silent speed level, about twice the print time) as booleans; bed_leveling, flow_cali, nozzle_offset_cali as true, false or auto; bed_type as auto, cool_plate, eng_plate, hot_plate, textured_plate, supertack_plate or 3d_effect_plate",
+     "example": {
+      "timelapse": true,
+      "bed_leveling": "auto",
+      "bed_type": "textured_plate"
+     },
+     "selector": {
+      "object": {}
+     }
+    },
+    "name": {
+     "kind": "name",
+     "title": "Name",
+     "description": "Name of the print, up to 80 characters. The queue and the live activity show it. Default: the file name without .gcode.3mf.",
+     "tool": "Name of the print, shown in the queue and the live activity (80 characters)",
+     "example": "Benchy for Anna",
+     "selector": {
+      "text": {}
+     }
+    },
+    "variants": {
+     "kind": "variants",
+     "title": "Variants",
+     "description": "Plate review: up to 3 sliced variants of one plate, each {id, label, file}. The job waits for approval and a person picks one in the app (comments, approve or request changes). file is then ignored.",
+     "tool": "Plate review: up to 3 variants {id (a-z, 0-9, _, -), label, file}; the job waits for the person's choice",
+     "example": [
+      {
+       "id": "good",
+       "label": "Good",
+       "file": "benchy_good.gcode.3mf"
+      }
+     ],
+     "selector": {
+      "object": {}
+     }
+    },
+    "default": {
+     "kind": "string",
+     "title": "Default variant",
+     "description": "The id of the variant shown first. Left out: the first variant.",
+     "tool": "Id of the variant shown first",
+     "example": "better",
+     "selector": {
+      "text": {}
+     }
+    },
+    "source_model": {
+     "kind": "string",
+     "title": "Source model",
+     "description": "The .stl or .3mf the slice was made from: a name in the share or in the media file list, or an absolute path under /media or /share. It is kept with the job and its history, so the plate can be sliced again for another filament.",
+     "tool": "Source .stl or .3mf of the sliced file: share or file-list name, or a path under /media or /share",
+     "example": "benchy.stl",
+     "selector": {
+      "text": {}
+     }
+    },
+    "review": {
+     "kind": "bool",
+     "title": "Review",
+     "description": "Plate review with the single file: the job waits for approval in the app, whatever the grants say.",
+     "tool": "True to have the person review the plate in the app before it is queued",
+     "selector": {
+      "boolean": {}
+     }
+    }
+   }
+  },
+  "cancel_job": {
+   "title": "Cancel job",
+   "description": "Cancels a job. Users cancel their own jobs; printer admins cancel any job. For a job that already started, this stops the print on the printer; a stopped print cannot be resumed.",
+   "response": "optional",
+   "serial_fields": [],
+   "fields": {
+    "job_id": {
+     "kind": "string",
+     "title": "Job",
+     "description": "Queue job id (12 hex characters) from get_queue.",
+     "tool": "Queue job id from druckwerk_get_queue",
+     "required": true,
+     "example": "a1b2c3d4e5f6",
+     "selector": {
+      "text": {}
+     }
+    }
+   }
+  },
+  "reorder_job": {
+   "title": "Reorder job",
+   "description": "Moves a waiting job to a position in the queue. Users reorder only within the slots of their own jobs; printer admins reorder any job.",
+   "response": "optional",
+   "serial_fields": [
+    "printer"
+   ],
+   "fields": {
+    "job_id": {
+     "kind": "string",
+     "title": "Job",
+     "description": "Queue job id (12 hex characters) from get_queue.",
+     "tool": "Queue job id from druckwerk_get_queue",
+     "required": true,
+     "example": "a1b2c3d4e5f6",
+     "selector": {
+      "text": {}
+     }
+    },
+    "position": {
+     "kind": "int",
+     "title": "Position",
+     "description": "New 0-based position among the waiting jobs (of the printer, when printer is set).",
+     "tool": "New 0-based position",
+     "required": true,
+     "example": 0,
+     "selector": {
+      "number": {
+       "min": 0,
+       "max": 500,
+       "mode": "box"
+      }
+     },
+     "min": 0
+    },
+    "printer": {
+     "kind": "string",
+     "title": "Printer scope",
+     "description": "Count positions among the waiting jobs of this printer only. Empty counts all waiting jobs.",
+     "tool": "Count positions among this printer's waiting jobs",
+     "selector": {
+      "text": {}
+     }
+    }
+   }
+  },
+  "move_job": {
+   "title": "Move job",
+   "description": "Changes the target of a waiting job to another printer or to \"any\". Needs admin on the current and on the new printer.",
+   "response": "optional",
+   "serial_fields": [
+    "target"
+   ],
+   "fields": {
+    "job_id": {
+     "kind": "string",
+     "title": "Job",
+     "description": "Queue job id (12 hex characters) from get_queue.",
+     "tool": "Queue job id from druckwerk_get_queue",
+     "required": true,
+     "example": "a1b2c3d4e5f6",
+     "selector": {
+      "text": {}
+     }
+    },
+    "target": {
+     "kind": "string",
+     "title": "Target",
+     "description": "New printer serial number or name, or \"any\".",
+     "tool": "Printer serial or name, or any",
+     "required": true,
+     "example": "any",
+     "selector": {
+      "text": {}
+     }
+    },
+    "model": {
+     "kind": "string",
+     "title": "Model",
+     "description": "Printer model, needed when the target is \"any\" and the job has none.",
+     "tool": "Printer model, needed for any",
+     "selector": {
+      "text": {}
+     }
+    }
+   }
+  },
+  "skip_job": {
+   "title": "Skip job",
+   "description": "Sends a waiting job to the end of the queue so the next one comes first. Printer admins only.",
+   "response": "optional",
+   "serial_fields": [],
+   "fields": {
+    "job_id": {
+     "kind": "string",
+     "title": "Job",
+     "description": "Queue job id (12 hex characters) from get_queue.",
+     "tool": "Queue job id from druckwerk_get_queue",
+     "required": true,
+     "example": "a1b2c3d4e5f6",
+     "selector": {
+      "text": {}
+     }
+    }
+   }
+  },
+  "set_auto_start": {
+   "title": "Set auto-start",
+   "description": "Turns auto-start on or off for a waiting job. With it on, the job starts by itself when it is first in its printer's queue and the printer is free; a print starts only after a camera check by a vision model finds the plate empty, otherwise the admins are asked. Printer admins only.",
+   "response": "optional",
+   "serial_fields": [],
+   "fields": {
+    "job_id": {
+     "kind": "string",
+     "title": "Job",
+     "description": "Queue job id (12 hex characters) from get_queue.",
+     "tool": "Queue job id from druckwerk_get_queue",
+     "required": true,
+     "example": "a1b2c3d4e5f6",
+     "selector": {
+      "text": {}
+     }
+    },
+    "on": {
+     "kind": "bool",
+     "title": "On",
+     "description": "True turns auto-start on, false turns it off.",
+     "tool": "True to turn auto-start on, false to turn it off",
+     "required": true,
+     "example": true,
+     "selector": {
+      "boolean": {}
+     }
+    }
+   }
+  },
+  "approve_job": {
+   "title": "Approve job",
+   "description": "Approves a job that waits for approval so it becomes queued. For a plate review it takes the chosen variant; the other variants are removed. Printer admins only.",
+   "response": "optional",
+   "serial_fields": [],
+   "fields": {
+    "job_id": {
+     "kind": "string",
+     "title": "Job",
+     "description": "Queue job id (12 hex characters) from get_queue.",
+     "tool": "Queue job id from druckwerk_get_queue",
+     "required": true,
+     "example": "a1b2c3d4e5f6",
+     "selector": {
+      "text": {}
+     }
+    },
+    "variant": {
+     "kind": "string",
+     "title": "Variant",
+     "description": "Plate review: the id of the variant to print. Left out: the review's default variant.",
+     "tool": "Plate review: id of the variant to print",
+     "example": "better",
+     "selector": {
+      "text": {}
+     }
+    }
+   }
+  },
+  "reject_job": {
+   "title": "Reject job",
+   "description": "Rejects a job that waits for approval; it is cancelled. For a plate review this requests changes: the note is kept with the decision. Printer admins only.",
+   "response": "optional",
+   "serial_fields": [],
+   "fields": {
+    "job_id": {
+     "kind": "string",
+     "title": "Job",
+     "description": "Queue job id (12 hex characters) from get_queue.",
+     "tool": "Queue job id from druckwerk_get_queue",
+     "required": true,
+     "example": "a1b2c3d4e5f6",
+     "selector": {
+      "text": {}
+     }
+    },
+    "note": {
+     "kind": "string",
+     "title": "Note",
+     "description": "What to change, up to 2000 characters. Kept with the decision of a plate review.",
+     "tool": "What to change (2000 characters)",
+     "example": "Walls too thin",
+     "selector": {
+      "text": {}
+     }
+    }
+   }
+  },
+  "get_review": {
+   "title": "Get review",
+   "description": "Returns a plate review: the job's state and name and its review: the variants (label, file, print time, grams, layer height), the comments of the person (each with variant, layer, bed position, object, feature and text) and the decision (approved with the chosen variant, or changes requested with the note). Works for a job in the queue and in the history. Read-only.",
+   "response": "only",
+   "serial_fields": [],
+   "fields": {
+    "job_id": {
+     "kind": "string",
+     "title": "Job",
+     "description": "Queue job id (12 hex characters) from get_queue.",
+     "tool": "Queue job id of the review job",
+     "required": true,
+     "example": "a1b2c3d4e5f6",
+     "selector": {
+      "text": {}
+     }
+    }
+   }
+  },
+  "retry_job": {
+   "title": "Retry job",
+   "description": "Puts a failed or cancelled job from the history back into the queue. Printer admins only.",
+   "response": "optional",
+   "serial_fields": [],
+   "fields": {
+    "job_id": {
+     "kind": "string",
+     "title": "Job",
+     "description": "Queue job id (12 hex characters) from get_queue.",
+     "tool": "Queue job id from druckwerk_get_queue",
+     "required": true,
+     "example": "a1b2c3d4e5f6",
+     "selector": {
+      "text": {}
+     }
+    }
+   }
+  },
+  "start_next": {
+   "title": "Start next job",
+   "description": "Starts the next queued job on a printer. Printer admins only. SAFETY: this heats and moves a printer. Before calling, show the person the sliced plate review and a current camera snapshot (druckwerk.camera_snapshot), ask whether the plate is clear and the print may start, and call only after an explicit yes. Both plate_clear and confirmed_by_person must be true, otherwise the call is refused.",
+   "response": "optional",
+   "serial_fields": [
+    "printer"
+   ],
+   "fields": {
+    "printer": {
+     "kind": "string",
+     "title": "Printer",
+     "description": "Printer serial number, printer name or device id. get_printers lists them.",
+     "tool": "Printer serial number or name",
+     "required": true,
+     "selector": {
+      "text": {}
+     }
+    },
+    "plate_clear": {
+     "kind": "bool",
+     "title": "Plate clear",
+     "description": "Must be true: the build plate is empty and clean. Only set it after the person has looked at the current camera snapshot.",
+     "tool": "True only after the person saw a current camera snapshot",
+     "default": false,
+     "selector": {
+      "boolean": {}
+     }
+    },
+    "confirmed_by_person": {
+     "kind": "bool",
+     "title": "Confirmed by person",
+     "description": "Must be true: the person has seen the sliced plate review and a current camera snapshot and explicitly said the print may start. An agent must never set this on its own.",
+     "tool": "True only after the person explicitly said to start",
+     "default": false,
+     "selector": {
+      "boolean": {}
+     }
+    }
+   }
+  },
+  "start_job": {
+   "title": "Start job",
+   "description": "Starts a chosen queued job on a printer, skipping the queue order. Printer admins only. SAFETY: this heats and moves a printer. Before calling, show the person the sliced plate review and a current camera snapshot (druckwerk.camera_snapshot), ask whether the plate is clear and the print may start, and call only after an explicit yes. Both plate_clear and confirmed_by_person must be true, otherwise the call is refused.",
+   "response": "optional",
+   "serial_fields": [
+    "printer"
+   ],
+   "fields": {
+    "printer": {
+     "kind": "string",
+     "title": "Printer",
+     "description": "Printer serial number, printer name or device id. get_printers lists them.",
+     "tool": "Printer serial number or name",
+     "required": true,
+     "selector": {
+      "text": {}
+     }
+    },
+    "job_id": {
+     "kind": "string",
+     "title": "Job",
+     "description": "Queue job id (12 hex characters) from get_queue.",
+     "tool": "Queue job id from druckwerk_get_queue",
+     "required": true,
+     "example": "a1b2c3d4e5f6",
+     "selector": {
+      "text": {}
+     }
+    },
+    "plate_clear": {
+     "kind": "bool",
+     "title": "Plate clear",
+     "description": "Must be true: the build plate is empty and clean. Only set it after the person has looked at the current camera snapshot.",
+     "tool": "True only after the person saw a current camera snapshot",
+     "default": false,
+     "selector": {
+      "boolean": {}
+     }
+    },
+    "confirmed_by_person": {
+     "kind": "bool",
+     "title": "Confirmed by person",
+     "description": "Must be true: the person has seen the sliced plate review and a current camera snapshot and explicitly said the print may start. An agent must never set this on its own.",
+     "tool": "True only after the person explicitly said to start",
+     "default": false,
+     "selector": {
+      "boolean": {}
+     }
+    }
+   }
+  },
+  "camera_snapshot": {
+   "title": "Camera snapshot",
+   "description": "Takes a current picture from the printer's camera and saves it as /media/druckwerk/<serial>-<time>.jpg; returns the path and a media source id. Takes 10 to 60 seconds when the camera tunnel is closed. Show it to the person before a start. Needs an active grant on the printer.",
+   "response": "only",
+   "serial_fields": [
+    "printer"
+   ],
+   "fields": {
+    "printer": {
+     "kind": "string",
+     "title": "Printer",
+     "description": "Printer serial number, printer name or device id. get_printers lists them.",
+     "tool": "Printer serial number or name",
+     "required": true,
+     "selector": {
+      "text": {}
+     }
+    }
+   }
+  }
+ },
+ "tools": {
+  "druckwerk_slice": {
+   "action": "slice",
+   "description": "Slice a positioned, single-plate direct-mesh 3MF with generic filament and a 0.4 mm nozzle. HA admins only. Creates a review, never starts a print. Poll druckwerk_get_slice_results.",
+   "annotations": {
+    "read_only": false,
+    "destructive": false,
+    "idempotent": false,
+    "open_world": false
+   }
+  },
+  "druckwerk_get_slice_results": {
+   "action": "get_slice",
+   "description": "Read your slice state, estimates, warnings and HA review path.",
+   "annotations": {
+    "read_only": true,
+    "destructive": false,
+    "idempotent": true,
+    "open_world": false
+   }
+  },
+  "druckwerk_get_printers": {
+   "action": "get_printers",
+   "description": "Status of the printers you may use: state, progress, remaining time, end time, layer, temperatures, AMS trays (unit and slot), HMS errors, current job, queue length.",
+   "annotations": {
+    "read_only": true,
+    "destructive": false,
+    "idempotent": true,
+    "open_world": false
+   }
+  },
+  "druckwerk_get_queue": {
+   "action": "get_queue",
+   "description": "The print queue: waiting jobs per printer serial and for any (with 0-based position), pending approvals, running jobs, optional history.",
+   "annotations": {
+    "read_only": true,
+    "destructive": false,
+    "idempotent": true,
+    "open_world": false
+   }
+  },
+  "druckwerk_add_to_queue": {
+   "action": "add_to_queue",
+   "description": "Add a job to the queue from a sliced .gcode.3mf name in the share. Does not start a print. With variants (or review) the person reviews the plate in the app first. Always pass source_model, the .stl or .3mf it was sliced from.",
+   "annotations": {
+    "read_only": false,
+    "destructive": false,
+    "idempotent": false,
+    "open_world": false
+   }
+  },
+  "druckwerk_get_review": {
+   "action": "get_review",
+   "description": "Read a plate review: variants, the person's comments and the decision (approved variant or requested changes with note), for a job in the queue or the history.",
+   "annotations": {
+    "read_only": true,
+    "destructive": false,
+    "idempotent": true,
+    "open_world": false
+   }
+  },
+  "druckwerk_cancel_job": {
+   "action": "cancel_job",
+   "description": "Cancel a job; a started job's print is stopped on the printer. Users cancel their own, admins any.",
+   "annotations": {
+    "read_only": false,
+    "destructive": true,
+    "idempotent": false,
+    "open_world": false
+   }
+  },
+  "druckwerk_reorder_job": {
+   "action": "reorder_job",
+   "description": "Move a waiting job to a 0-based position. Users reorder only within their own slots, admins any.",
+   "annotations": {
+    "read_only": false,
+    "destructive": false,
+    "idempotent": false,
+    "open_world": false
+   }
+  },
+  "druckwerk_move_job": {
+   "action": "move_job",
+   "description": "Change a waiting job's target printer, or to any. Admins only.",
+   "annotations": {
+    "read_only": false,
+    "destructive": false,
+    "idempotent": false,
+    "open_world": false
+   }
+  },
+  "druckwerk_skip_job": {
+   "action": "skip_job",
+   "description": "Send a waiting job to the end of the queue. Admins only.",
+   "annotations": {
+    "read_only": false,
+    "destructive": false,
+    "idempotent": false,
+    "open_world": false
+   }
+  },
+  "druckwerk_set_auto_start": {
+   "action": "set_auto_start",
+   "description": "Turn auto-start on or off for a waiting job. Admins only.",
+   "annotations": {
+    "read_only": false,
+    "destructive": false,
+    "idempotent": false,
+    "open_world": false
+   }
+  },
+  "druckwerk_approve_job": {
+   "action": "approve_job",
+   "description": "Approve a job waiting for approval, a review with the chosen variant. Admins only.",
+   "annotations": {
+    "read_only": false,
+    "destructive": false,
+    "idempotent": false,
+    "open_world": false
+   }
+  },
+  "druckwerk_reject_job": {
+   "action": "reject_job",
+   "description": "Reject a job waiting for approval, a review with a note what to change. Admins only.",
+   "annotations": {
+    "read_only": false,
+    "destructive": true,
+    "idempotent": false,
+    "open_world": false
+   }
+  },
+  "druckwerk_retry_job": {
+   "action": "retry_job",
+   "description": "Put a failed or cancelled job back into the queue. Admins only.",
+   "annotations": {
+    "read_only": false,
+    "destructive": false,
+    "idempotent": false,
+    "open_world": false
+   }
+  },
+  "druckwerk_start_next": {
+   "action": "start_next",
+   "description": "Start the next queued job on a printer. Admins only. Starting a print needs plate_clear: true and confirmed_by_person: true. Show the person the sliced plate review and a current camera snapshot (druckwerk.camera_snapshot), ask them to confirm the plate is clear and the print may start, and call again only after an explicit yes.",
+   "annotations": {
+    "read_only": false,
+    "destructive": true,
+    "idempotent": false,
+    "open_world": true
+   }
+  },
+  "druckwerk_start_job": {
+   "action": "start_job",
+   "description": "Start a chosen queued job on a printer, ahead of the queue order. Admins only. Starting a print needs plate_clear: true and confirmed_by_person: true. Show the person the sliced plate review and a current camera snapshot (druckwerk.camera_snapshot), ask them to confirm the plate is clear and the print may start, and call again only after an explicit yes.",
+   "annotations": {
+    "read_only": false,
+    "destructive": true,
+    "idempotent": false,
+    "open_world": true
+   }
+  },
+  "druckwerk_camera_snapshot": {
+   "action": "camera_snapshot",
+   "description": "Take a current camera picture; saved under /media/druckwerk, returns its path. Takes up to a minute.",
+   "annotations": {
+    "read_only": true,
+    "destructive": false,
+    "idempotent": false,
+    "open_world": false
+   }
+  }
+ },
+ "entities": [
+  {
+   "key": "print_file",
+   "platform": "select",
+   "name": "Print file",
+   "state": "local"
+  },
+  {
+   "key": "timelapse",
+   "platform": "switch",
+   "name": "Print timelapse",
+   "state": "local",
+   "default": false
+  },
+  {
+   "key": "bed_leveling",
+   "platform": "switch",
+   "name": "Print bed leveling",
+   "state": "local",
+   "default": true
+  },
+  {
+   "key": "start_print",
+   "platform": "button",
+   "name": "Start cloud print",
+   "press": {
+    "path": "/api/actions/print_file",
+    "body": {
+     "serial": "$serial",
+     "file": "$print_file",
+     "timelapse": "$timelapse",
+     "bed_leveling": "$bed_leveling",
+     "use_ams": true
+    },
+    "needs": {
+     "print_file": "Select a print file first"
+    }
+   }
+  },
+  {
+   "key": "reread_slot_1",
+   "platform": "button",
+   "name": "Re-read slot 1",
+   "icon": "mdi:nfc-search-variant",
+   "press": {
+    "path": "/api/integration/printers/$serial/rfid",
+    "body": {
+     "ams_id": 0,
+     "slot_id": 0
+    }
+   }
+  },
+  {
+   "key": "reread_slot_2",
+   "platform": "button",
+   "name": "Re-read slot 2",
+   "icon": "mdi:nfc-search-variant",
+   "press": {
+    "path": "/api/integration/printers/$serial/rfid",
+    "body": {
+     "ams_id": 0,
+     "slot_id": 1
+    }
+   }
+  },
+  {
+   "key": "reread_slot_3",
+   "platform": "button",
+   "name": "Re-read slot 3",
+   "icon": "mdi:nfc-search-variant",
+   "press": {
+    "path": "/api/integration/printers/$serial/rfid",
+    "body": {
+     "ams_id": 0,
+     "slot_id": 2
+    }
+   }
+  },
+  {
+   "key": "reread_slot_4",
+   "platform": "button",
+   "name": "Re-read slot 4",
+   "icon": "mdi:nfc-search-variant",
+   "press": {
+    "path": "/api/integration/printers/$serial/rfid",
+    "body": {
+     "ams_id": 0,
+     "slot_id": 3
+    }
+   }
+  },
+  {
+   "key": "cloud_sender",
+   "platform": "sensor",
+   "name": "Cloud sender",
+   "state": "app",
+   "options": {
+    "idle": "Idle",
+    "sent": "Sent",
+    "error": "Error"
+   }
+  },
+  {
+   "key": "cloud_camera",
+   "platform": "camera",
+   "name": "Cloud camera",
+   "state": "app"
+  },
+  {
+   "key": "current_print",
+   "platform": "image",
+   "name": "Current print",
+   "state": "app"
+  },
+  {
+   "key": "chamber_light",
+   "platform": "light",
+   "name": "Chamber light (cloud)",
+   "state": "app",
+   "command": "/api/integration/printers/$serial/light"
+  },
+  {
+   "key": "queue",
+   "platform": "todo",
+   "name": "Queue",
+   "state": "app"
+  }
+ ]
+}

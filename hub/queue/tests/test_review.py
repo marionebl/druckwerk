@@ -1,8 +1,7 @@
 """Plate review in the queue engine: variants on one job, comments, approve a variant, request changes."""
 import pytest
 
-from queue_access import Access, Caller, Forbidden, Grants
-from queue_engine import NotFound, QueueError
+from rustlink import Access, Caller, Forbidden, Grants, NotFound, QueueError
 
 USERS = {"ha": {"name": "ha", "is_admin": True}, "u1": {"name": "u1", "is_admin": False}, "u2": {"name": "u2", "is_admin": False}}
 VARIANTS = [{"id": "good", "label": "Good", "file": "p_good.gcode.3mf", "seconds": 6300, "grams": 73.7, "layer_height": 0.24},

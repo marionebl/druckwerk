@@ -2,7 +2,7 @@
 # One container, two servers: the bridge API on 8098 (for the integration) and the ingress UI on 8099.
 # If either dies the app exits, so Supervisor restarts both instead of leaving half a hub.
 druckwerk bridge & bridge=$!
-python3 -I /srv/hub.py & ui=$!
+druckwerk hub & ui=$!
 trap 'kill $bridge $ui 2>/dev/null; exit 0' TERM INT
 wait -n
 echo "a server exited; stopping" >&2

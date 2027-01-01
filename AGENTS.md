@@ -4,12 +4,11 @@ Druckwerk is a Home Assistant app (`hub/`) and its integration (`custom_componen
 
 ## Tests
 
-Run the four suites from the repository root before every pull request. Python 3.14, `pip install -r requirements-test.txt`, the system packages `libturbojpeg` and `ffmpeg`, and Rust 1.91 or later.
+Run the suites from the repository root before every pull request. Python 3.14, `pip install -r requirements-test.txt`, the system packages `libturbojpeg` and `ffmpeg`, and Rust 1.91 or later.
 
 ```
 python -m pytest -q tests
-python -m pytest -q hub/slicer
-(cd hub/server && cargo fmt --check && cargo test && cargo build)   # the bridge suite runs this build
+(cd hub/server && cargo fmt --check && cargo test && cargo build)   # the suites below run this build
 (cd hub/bridge/tests && python -m pytest -q)
 python -m pytest -q -p no:homeassistant -p no:socket hub/queue/tests hub/tests
 ```

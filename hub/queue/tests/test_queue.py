@@ -1,6 +1,6 @@
 import pytest
 
-from queue_engine import QueueError
+from rustlink import LINK, QueueError
 
 F = "a.gcode.3mf"
 
@@ -151,7 +151,7 @@ def test_history_capped_and_persisted(make, tmp_path, fake):
     for _ in range(205):
         make.cancel(make.add(F, target="S1")["id"])
     assert len(make.history) == 200
-    from queue_engine import Queue
+    from rustlink import Queue
     again = Queue(make.registry, str(tmp_path), fake.get_state, fake.call_service)
     assert len(again.history) == 200
 
@@ -188,23 +188,25 @@ def test_job_name_defaults_to_the_file_and_is_limited(make):
         make.add(F, target="S1", name=5)
 
 
-def test_a_failed_turn_on_of_a_paused_entity_is_logged_and_named_in_the_error(make, fake, caplog):
+def test_a_failed_turn_on_of_a_paused_entity_is_logged_and_named_in_the_error(make, fake):
     make.add(F, target="S1")
+    before = len(LINK.log())
     fake.fail[("homeassistant", "turn_on")] = "HA says no"
     fake.fail[("druckwerk", "print_file")] = "boom"
     with pytest.raises(QueueError, match=r"boom.*automation\.snap"):
         make.start("S1", plate_clear=True)
     assert "automation.snap" in make.jobs[0]["error"]
-    records = [r for r in caplog.records if "automation.snap" in r.getMessage()]
-    assert len(records) == 1 and "HA says no" in records[0].getMessage()
+    records = [line for line in LINK.log()[before:].splitlines() if "automation.snap" in line]
+    assert len(records) == 1 and "HA says no" in records[0]
 
 
-def test_a_failed_turn_on_after_a_sent_file_is_logged_and_the_job_still_starts(make, fake, caplog):
+def test_a_failed_turn_on_after_a_sent_file_is_logged_and_the_job_still_starts(make, fake):
     make.add(F, target="S1")
+    before = len(LINK.log())
     fake.fail[("homeassistant", "turn_on")] = "HA says no"
     job = make.start("S1", plate_clear=True)
     assert job["state"] == "starting" and job["error"] is None
-    assert len([r for r in caplog.records if "automation.snap" in r.getMessage()]) == 1
+    assert len([line for line in LINK.log()[before:].splitlines() if "automation.snap" in line]) == 1
 
 
 def test_a_job_keeps_its_source_model_through_cancel_and_retry(make):

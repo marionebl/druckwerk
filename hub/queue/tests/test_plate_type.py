@@ -1,7 +1,7 @@
 """A print starts only when the build plate it is sliced for is the plate in the printer."""
 import pytest
 
-from queue_engine import QueueError
+from rustlink import QueueError
 
 TEXTURED, SMOOTH = "Textured PEI Plate", "High Temp Plate"
 

@@ -1,6 +1,5 @@
 """Quiet jobs: the silent speed level goes out once, after the start G-code has run."""
-from queue_engine import Queue
-from queue_registry import Registry
+from rustlink import Queue, Registry
 
 F = "a.gcode.3mf"
 

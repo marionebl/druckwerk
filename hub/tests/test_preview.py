@@ -5,7 +5,11 @@ import zipfile
 
 from PIL import Image
 
-import preview
+from rustlink import call, from_base64
+
+
+def plate_png(path):
+    return from_base64(call("preview.plate_png", path))
 
 GCODE = """; HEADER
 M83
@@ -38,20 +42,20 @@ def _png(colour):
 def test_slicer_image_wins(tmp_path):
     data = _png((1, 2, 3))
     path = _make(tmp_path, {"Metadata/plate_1.gcode": GCODE, "Metadata/plate_1.png": data})
-    assert preview.plate_png(path) == data
+    assert plate_png(path) == data
 
 
 def test_renders_gcode_without_image(tmp_path):
     path = _make(tmp_path, {"Metadata/plate_1.gcode": GCODE})
-    png = preview.plate_png(path)
+    png = plate_png(path)
     img = Image.open(io.BytesIO(png))
     assert img.size == (640, 640)
     assert len(img.getcolors(maxcolors=100000)) > 1
 
 
 def test_no_plate_or_bad_file(tmp_path):
-    assert preview.plate_png(_make(tmp_path, {"Metadata/x.txt": "a"})) is None
+    assert plate_png(_make(tmp_path, {"Metadata/x.txt": "a"})) is None
     bad = tmp_path / "bad.3mf"
     bad.write_bytes(b"nope")
-    assert preview.plate_png(str(bad)) is None
-    assert preview.plate_png(str(tmp_path / "missing.3mf")) is None
+    assert plate_png(str(bad)) is None
+    assert plate_png(str(tmp_path / "missing.3mf")) is None

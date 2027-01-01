@@ -8,13 +8,17 @@ publish = false
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 libc = "0.2"
+md-5 = "0.10"
+png = "0.17"
 regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
+roxmltree = "0.20"
 serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 shell-words = "1"
 tempfile = "3"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 zip = { version = "6", default-features = false, features = ["deflate"] }
 

@@ -18,3 +18,7 @@ pub const CLOUD_HEADERS: [(&str, &str); 5] = [
     ("Content-Type", "application/json"),
 ];
 pub const CLOUD_NAME: &str = "Bambu";
+/// The G-code header names a printer with the vendor in front of the model.
+pub const GCODE_MODEL_PREFIX: &str = "bambulab";
+/// Domain of the vendor integration for Home Assistant; its entity ids are the first choice for a printer's prefix.
+pub const HA_VENDOR_DOMAIN: &str = "bambu_lab";

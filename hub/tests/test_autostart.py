@@ -5,16 +5,14 @@ import zipfile
 
 import pytest
 
-from hubfakes import ADMIN, SERIAL, USER, FakeBridge, st, wait_threads
+from hubfakes import ADMIN, SERIAL, USER, FakeBridge, st
 from test_notify import notes, push
 
 AI = "ai_task.home"
 
 
 @pytest.fixture
-def hub(hub, monkeypatch):
-    import autostart
-    monkeypatch.setattr(autostart, "LIGHT_SETTLE", 0)
+def hub(hub):
     hub.setup_printers()
     hub.set_print(gcode_state="IDLE")
     hub.ha.s.update({AI: st("2026-11-29"), "person.ada": st("not_home", user_id=ADMIN)})
@@ -49,7 +47,7 @@ def armed_job(hub, file="a"):
 
 def run(hub):
     hub.app.tick_all()
-    wait_threads("druckwerk-autostart")
+    hub.app.wait_idle()
 
 
 def job_now(hub, job_id):
@@ -113,7 +111,7 @@ def test_a_taken_plate_is_checked_again_every_5_minutes_and_starts_once_empty(hu
 def test_a_failed_start_is_not_retried(hub):
     model_says(hub, "empty")
     job = armed_job(hub)
-    hub.app.queue.start = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("upload refused"))
+    FakeBridge.post_answer["/api/print"] = (502, {"error": "upload refused"})
     run(hub)
     j = job_now(hub, job["id"])
     assert j["auto_hold"] == "Start failed: upload refused" and not j.get("auto_recheck_at")

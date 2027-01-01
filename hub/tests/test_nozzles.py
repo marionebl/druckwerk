@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-import printer_state
+from rustlink import call
 from hubfakes import ADMIN, GCODE, OTHER, SERIAL, SERIAL2, USER, FakeBridge, make_3mf, st
 
 ACME = {"person.ada": "notify.mobile_app_ada", "person.cy": "mobile_app_cy"}
@@ -46,7 +46,7 @@ def test_the_nozzle_is_unknown_when_the_printer_was_silent_for_long(hub):
     assert printer(hub)["nozzle"] == H2S
     FakeBridge.status_fail = {SERIAL}
     hub.now += 601
-    assert printer(hub)["nozzle"] is None and hub.app.installed_diameter(SERIAL) is None
+    assert printer(hub)["nozzle"] is None and hub.app.hook("installed_nozzle", SERIAL) is None
 
 
 @pytest.mark.parametrize("status, nozzle", [
@@ -62,13 +62,13 @@ def test_the_nozzle_is_unknown_when_the_printer_was_silent_for_long(hub):
     ({"device": {"nozzle": {"info": [{"id": 0, "diameter": 0.4, "type": "HS99"}]}}}, ("0.4", "")),
 ])
 def test_the_nozzle_of_a_status(status, nozzle):
-    assert printer_state.installed_nozzle(status) == (nozzle and dict(zip(("diameter", "type"), nozzle, strict=True)))
+    assert call("printer_state.installed_nozzle", status) == (nozzle and dict(zip(("diameter", "type"), nozzle, strict=True)))
 
 
 def test_two_nozzles_report_the_active_one():
     info = [{"id": 0, "diameter": 0.4, "type": "HS01"}, {"id": 1, "diameter": 0.6, "type": "HS00"}]
     def at(active):
-        return printer_state.installed_nozzle({"device": {"extruder": {"state": active << 4}, "nozzle": {"info": info}}, "nozzle_diameter": "0.4"})
+        return call("printer_state.installed_nozzle", {"device": {"extruder": {"state": active << 4}, "nozzle": {"info": info}}, "nozzle_diameter": "0.4"})
     assert at(0) == H2S and at(1) == {"diameter": "0.6", "type": "stainless_steel"}
     assert at(15) is None  # it is switching
 
@@ -188,7 +188,7 @@ def test_one_open_request_per_job(hub):
 def test_a_user_without_a_grant_sees_no_requests(hub):
     install(hub)
     ask(hub)
-    hub.app.grants.items.clear()
+    hub.app.grants.clear()
     assert hub.req("GET", "/api/nozzle-requests", user=OTHER)[1] == []
 
 
@@ -202,7 +202,7 @@ def test_the_request_closes_itself_when_the_nozzle_is_installed(hub):
     assert len(hub.req("GET", "/api/nozzle-requests", user=ADMIN)[1]) == 1
     install(hub, size="0.6")
     assert hub.req("GET", "/api/nozzle-requests", user=ADMIN)[1] == []
-    hub.app.nozzle_requests.__init__(hub.app.data_dir)  # the closing was saved
+    hub.restart()  # the closing was saved
     assert hub.app.nozzle_requests.items == []
 
 

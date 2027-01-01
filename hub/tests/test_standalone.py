@@ -1,13 +1,12 @@
 """Druckwerk without the vendor's Home Assistant integration: printers, state, queue and cover come from the bridge alone."""
 import json
 import os
-import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from hubfakes import ADMIN, GCODE, HERE, REPO, SERIAL, FakeBridge, Hub, make_3mf, task
+from hubfakes import ADMIN, GCODE, HERE, SERIAL, FakeBridge, Hub, make_3mf, task
 
 LIVE = json.load(open(os.path.join(HERE, "fixtures", "h2s_finished_status.json")))["print"]
 DRYING = json.load(open(os.path.join(HERE, "fixtures", "h2s_finished_drying.json")))  # the bridge's answer for LIVE (bridge/drying.rs)
@@ -26,8 +25,7 @@ def bare(tmp_path):
     FakeBridge.status = {SERIAL: LIVE}
     FakeBridge.drying = DRYING
     yield h
-    h.server.shutdown()
-    h.bridge.shutdown()
+    h.close()
 
 
 def printers(h):
@@ -127,26 +125,16 @@ def test_cover_is_the_plate_of_the_sent_file_else_the_cloud_cover_else_none(bare
     try:
         title = LIVE["subtask_name"]
         FakeBridge.tasks = {SERIAL: [dict(task("1", title, 10), cover_url="http://127.0.0.1:%d/c.jpg" % srv.server_address[1])]}
-        bare.app._cache.clear()
+        bare.app.clear_cache()
         assert cover(bare) == (200, b"CLOUDCOVER")
         FakeBridge.tasks = {SERIAL: [dict(task("1", "another print", 10), cover_url="http://127.0.0.1:1/x")]}
-        bare.app._cache.clear()
+        bare.app.clear_cache()
         assert cover(bare)[0] == 404
     finally:
         srv.shutdown()
     make_3mf(bare.media / "druckwerk" / (LIVE["subtask_name"] + ".gcode.3mf"), gcode=GCODE)
-    bare.app._cache.clear()
+    bare.app.clear_cache()
     assert cover(bare) == (200, b"\x89PNG\r\n\x1a\nfake")  # the plate image of the file named like the task
     assert printers(bare)[SERIAL]["cover_url"] == "api/printers/%s/cover" % SERIAL
     bare.set_print(subtask_name="")
     assert printers(bare)[SERIAL]["cover_url"] is None
-
-
-def test_every_module_the_app_imports_is_copied_into_the_image():
-    """The Dockerfile lists the app's files one by one; a new module that is not listed would crash the app at start."""
-    docker = open(os.path.join(REPO, "hub", "Dockerfile")).read()
-    for name in ("app", "integration", "watchdog", "printer_state"):
-        src = open(os.path.join(REPO, "hub", name + ".py")).read()
-        for mod in re.findall(r"^(?:import|from) (\w+)", src, re.M):
-            if os.path.exists(os.path.join(REPO, "hub", mod + ".py")):
-                assert "hub/%s.py" % mod in docker, mod

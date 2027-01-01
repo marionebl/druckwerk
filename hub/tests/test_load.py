@@ -4,19 +4,17 @@ import threading
 import time
 from collections import Counter
 
-from hubfakes import ADMIN, SERIAL, SERIAL2
+from hubfakes import ADMIN, SERIAL, SERIAL2, FakeBridge
 
-from ha import HAError
 
 
 def count_bridge(hub):
     """Counter of (method, path without query) for every bridge call of the app."""
-    calls, real = Counter(), hub.app.bridge_json
+    calls = Counter()
 
-    def counted(method, path, *a, **kw):
+    def count(method, path):
         calls[(method, path.split("?")[0])] += 1
-        return real(method, path, *a, **kw)
-    hub.app.bridge_json = counted
+    FakeBridge.before = count
     return calls
 
 
@@ -67,7 +65,7 @@ def test_a_reused_status_is_never_older_than_the_callers_max_age(hub):
 
 
 def test_eight_parallel_requests_make_one_call_to_home_assistant(hub):
-    hub.app._cache.clear()
+    hub.app.clear_cache()
     real, calls = hub.ha.command, Counter()
 
     def slow(type_, **kw):
@@ -79,41 +77,6 @@ def test_eight_parallel_requests_make_one_call_to_home_assistant(hub):
     [t.start() for t in ts]
     [t.join(10) for t in ts]
     assert dict(calls) == {"config/auth/list": 1}
-
-
-def test_a_slow_key_does_not_block_another_key(hub):
-    release = threading.Event()
-    t = threading.Thread(target=hub.app._cached, args=("slow", 5, lambda: release.wait(10) or 1), daemon=True)
-    t.start()
-    time.sleep(0.2)
-    t0 = time.time()
-    assert hub.app._cached("fast", 5, lambda: 2) == 2
-    release.set()
-    t.join(5)
-    assert time.time() - t0 < 0.5
-
-
-def test_a_failure_is_remembered_for_5_s(hub):
-    calls = []
-
-    def boom():
-        calls.append(1)
-        raise HAError("down")
-    for _ in range(3):
-        try:
-            hub.app._cached("k", 30, boom)
-            assert False, "expected HAError"
-        except HAError as e:
-            assert "down" in str(e)
-    assert len(calls) == 1
-    hub.now += 6
-    try:
-        hub.app._cached("k", 30, boom)
-    except HAError:
-        pass
-    assert len(calls) == 2
-    hub.now += 6
-    assert hub.app._cached("k", 30, lambda: 7) == 7  # a later success replaces the failure
 
 
 def get(hub, path, headers=None):

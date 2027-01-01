@@ -6,6 +6,7 @@ Prints the numbers and runs the G-code guard and the slice checks on every brows
 after all cases ran.
 
 env: HUB (hub base URL), STL, JOBS (the hub's job dir)."""
+import base64
 import http.server
 import json
 import os
@@ -13,18 +14,19 @@ import re
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 
 from playwright.sync_api import sync_playwright
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, os.path.join(REPO, "hub", "ui"))
-sys.path.insert(0, os.path.join(REPO, "hub"))
-sys.path.insert(0, os.path.join(REPO, "hub", "queue"))
+sys.path.insert(0, HERE)
 import ingress_proxy  # noqa: E402
-import filament  # noqa: E402
+from plate3mf import model  # noqa: E402
 
-HUB, STL, JOBS = (os.environ[k] for k in ("HUB", "STL", "JOBS"))
+HUB, STL, JOBS, SECRET = (os.environ[k] for k in ("HUB", "STL", "JOBS", "SECRET"))
 SNAPDOM = "https://cdn.jsdelivr.net/npm/@zumer/snapdom@3.8.3/dist/snapdom.mjs"
 UP = (HUB.split("//")[1].split(":")[0], int(HUB.rsplit(":", 1)[1]))
 failures, results = [], {}
@@ -35,11 +37,30 @@ def fail(msg):
     failures.append(msg)
 
 
-def guard():
-    """The app's G-code guard (hub/gcode_guard.py)."""
-    sys.path.insert(0, os.path.join(REPO, "hub"))
-    import gcode_guard
-    return gcode_guard.check_gcode_3mf
+def post(path, body, **headers):
+    data = json.dumps(body).encode()
+    rq = urllib.request.Request(HUB + path, data, {"Content-Type": "application/json", "X-Hub-Secret": SECRET, **headers})
+    try:
+        with urllib.request.urlopen(rq, timeout=120) as r:
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as e:
+        return e.code, json.load(e)
+
+
+def slice_in_node():
+    """The slice tool of the agents: the same engine in Node, and a job that waits for a review."""
+    tool = lambda name, args: post("/api/tools/druckwerk_" + name, args, **{"X-Druckwerk-Act-As": "u-admin"})  # noqa: E731
+    fields = {"printer": "FAKE-H2S-0001", "file": "plate.3mf", "material": "PETG", "model_base64": base64.b64encode(model()).decode()}
+    status, body = tool("slice", fields)
+    if status != 200:
+        return fail(f"node: the slice tool answered {status} {body}")
+    end, result = time.time() + 600, {"state": "slicing"}
+    while result["state"] == "slicing" and time.time() < end:
+        time.sleep(1)
+        result = tool("get_slice_results", {"slice_id": body["result"]["slice_id"]})[1]["result"]
+    print(f"NODE slice: {result}", flush=True)
+    if result["state"] != "review":
+        fail("node: no slice for the review")
 
 
 def job_dirs():
@@ -158,7 +179,6 @@ def parent_page(url, port):
 
 
 def main():
-    check_gcode = guard()
     top = ingress_proxy.start(UP)
     ptop = f"http://127.0.0.1:{top.server_address[1]}{ingress_proxy.PREFIX}"
     stripped = ingress_proxy.start(UP, strip=("cross-origin-opener-policy", "cross-origin-embedder-policy", "document-isolation-policy",
@@ -193,11 +213,13 @@ def main():
             job = json.load(open(os.path.join(JOBS, jid, "job.json")))
             if not str(job.get("log", "")).startswith("Sliced in the browser"):
                 continue
-            problems = check_gcode(job["result"].replace("/tmp/jobs", JOBS), "H2S", use_ams=True)
-            use = filament.slice_usage(job["result"].replace("/tmp/jobs", JOBS))
-            print(f"GUARD {name} {jid} ({job['quality']}): {'PASS' if not problems else 'FAIL ' + str(problems)}; slice_usage={use['seconds']}s {use['grams']}g {use['filaments']}", flush=True)
-            if problems or not (use["seconds"] > 0 and use["grams"] > 0):
-                fail(f"{name}: {jid} guard/slice checks: {problems}")
+            # The guard runs before the file goes to the mock bridge; force skips only the check for a busy printer.
+            status, answer = post(f"/api/jobs/{jid}/print", {"confirm": True, "force": True})
+            use = job["info"]
+            print(f"GUARD {name} {jid} ({job['quality']}): {status} {answer}; {use['seconds']}s {use['grams']}g", flush=True)
+            if status != 200 or not (use["seconds"] > 0 and use["grams"] > 0):
+                fail(f"{name}: {jid} guard/slice checks: {answer}")
+    slice_in_node()
     print("SUMMARY (same image, same runner), seconds good/better/best", flush=True)
     for name, r in results.items():
         if "slice_ms" in r:

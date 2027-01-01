@@ -16,7 +16,7 @@ def test_first_poll_has_no_backlog(hub):
     hub.grant(USER, SERIAL)
     hub.req("POST", "/api/queue", {"file": "a.gcode.3mf", "target": SERIAL}, user=USER)
     st, body = hub.req("GET", "/api/events", secret=True)
-    assert st == 200 and body["events"] == [] and body["seq"] == hub.app.seq
+    assert st == 200 and body["events"] == [] and body["seq"] > 0 and types(hub, body["seq"]) == []
     assert hub.req("GET", "/api/events?since=x", secret=True)[0] == 400
 
 

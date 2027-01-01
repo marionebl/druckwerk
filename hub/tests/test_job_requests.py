@@ -98,7 +98,7 @@ def test_a_cancelled_job_closes_its_requests(hub):
 def test_a_request_without_a_job_is_listed_and_cancellable_but_blocks_nothing(hub):
     legacy = {"id": "c" * 12, "spool_id": hub.spool["id"], "spool_label": "Acme PLA", "colour": "FF0000", "printer": SERIAL,
               "user_id": USER, "user_name": "U-USER", "note": "", "created_at": 1}  # saved before requests had jobs
-    hub.app.loads.items.append(legacy)
+    hub.app.loads.add(legacy)
     assert [r["id"] for r in hub.req("GET", "/api/load-requests", user=ADMIN)[1]] == [legacy["id"]]
     assert queued(hub)["requests"] == [] and start_job(hub)[0] == 200
     assert hub.req("DELETE", "/api/load-requests/" + legacy["id"], user=USER)[0] == 200

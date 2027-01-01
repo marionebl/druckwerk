@@ -11,7 +11,7 @@ use base64::engine::{GeneralPurpose, GeneralPurposeConfig};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
-/// The hub takes uploads up to this size (hub/files.py MAX_UPLOAD); the body carries them as base64.
+/// The hub takes uploads up to this size (src/hub/files.rs MAX_UPLOAD); the body carries them as base64.
 const UPLOAD_MAX: u64 = 64 * 1024 * 1024;
 pub const MAX_BODY: u64 = UPLOAD_MAX * 4 / 3 + 4096;
 const BASE64: GeneralPurpose =
@@ -124,7 +124,7 @@ fn start(acc: &Account, serial: &str, filename: &str, data: &[u8], ctype: &str) 
         log(&format!("[{}] the printer has the job ({state}), not sending it again", acc.id));
         let note = "the first send was cut, the printer had taken the job";
         let body = py::dumps(&json!({"result": "sent", "device_id": serial, "file": filename, "note": note}));
-        return Ok(Answer { status: 200, ctype: JSON.into(), body });
+        return Ok(Answer { status: 200, ctype: JSON.into(), headers: Default::default(), body });
     }
     if !IDLE.contains(&state) || end - now() < 1.0 {
         return Err(Upstream::new(format!("printer state unclear: {state}")));

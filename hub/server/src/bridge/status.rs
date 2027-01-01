@@ -48,7 +48,7 @@ pub fn get(serial: &str) -> Reply {
         stat.runs.fetch_add(1, Ordering::SeqCst);
         acc.status_result(serial, matches!(&answer, Ok(a) if a.status == 200)); // a 504 without reports is a failure too
         match answer {
-            Ok(Answer { status: 200, body, ctype }) => {
+            Ok(Answer { status: 200, body, ctype, .. }) => {
                 *last = Last { good: Some((body, ctype, now())), failure: None };
             }
             Ok(a) => last.failure = Some((a.status, a.body, a.ctype)),

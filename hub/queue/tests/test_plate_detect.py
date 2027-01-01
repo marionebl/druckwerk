@@ -3,7 +3,7 @@ import threading
 
 import pytest
 
-from queue_engine import QueueError
+from rustlink import QueueError
 
 TEXTURED, SMOOTH = "Textured PEI Plate", "High Temp Plate"
 

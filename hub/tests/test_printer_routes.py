@@ -184,8 +184,8 @@ def test_the_view_is_written_at_most_every_30_s(hub):
 
 def test_time_left_is_minutes_and_matches_the_finish_time():
     """The feedback case: layer 794 of 831 with 40 min left must not read as 0 min (the old vendor sensor was in hours)."""
-    import printer_state
-    v = printer_state.view({"gcode_state": "RUNNING", "mc_percent": 95, "mc_remaining_time": 40, "layer_num": 794, "total_layer_num": 831}, 0)
+    from rustlink import call
+    v = call("printer_state.view", {"gcode_state": "RUNNING", "mc_percent": 95, "mc_remaining_time": 40, "layer_num": 794, "total_layer_num": 831}, 0)
     assert (v["remaining_min"], v["end_time"]) == (40, "1970-01-01T00:40:00+00:00")
 
 
@@ -204,9 +204,7 @@ def test_camera_proxy_forwards_the_first_bytes_at_once(hub):
     c.close()
 
 
-def test_plate_detect_sets_the_plate_for_admins_of_the_printer_only(hub, monkeypatch):
-    import autostart
-    monkeypatch.setattr(autostart, "LIGHT_SETTLE", 0)
+def test_plate_detect_sets_the_plate_for_admins_of_the_printer_only(hub):
     hub.setup_printers()
     hub.ha.s["ai_task.home"] = {"state": "2026-11-29"}
     answer = {"plate": "empty", "reason": "clear", "plate_type": "textured_pei", "plate_confidence": "high", "plate_reason": "printed name"}

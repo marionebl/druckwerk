@@ -1,4 +1,5 @@
 """externals.env (read by shell scripts) must agree with externals.py (read by Python)."""
+import json
 import os
 import re
 import shlex
@@ -43,6 +44,12 @@ def test_rust_matches_python():
     assert list(externals.PLUGIN_HOST_LINKED) == strings("PLUGIN_LIBS")[:2] and "PLUGIN_HOST_LINKED: usize = 2;" in src
     headers = strings("CLOUD_HEADERS")
     assert dict(zip(headers[::2], headers[1::2])) == externals.CLOUD_HEADERS
+
+
+def test_the_printer_table_of_the_server_matches():
+    """The base image builds the engine presets from externals.PRINTERS, the server picks them with printers.json."""
+    with open(os.path.join(REPO, "hub", "server", "src", "hub", "printers.json")) as f:
+        assert json.load(f) == externals.PRINTERS
 
 
 def test_plugin_net_lib_is_one_of_the_libs():

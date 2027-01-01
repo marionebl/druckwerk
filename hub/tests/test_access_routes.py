@@ -9,7 +9,7 @@ def test_me_without_identity_is_401(hub):
 
 
 def test_identity_headers_from_other_peers_are_ignored(hub):
-    hub.app.trusted_ips = {"172.30.32.2"}  # a request from anywhere else cannot vouch for a user
+    hub.restart(HUB_INGRESS_IPS="172.30.32.2")  # a request from anywhere else cannot vouch for a user
     assert hub.req("GET", "/api/me", user=ADMIN)[0] == 401
 
 
@@ -62,7 +62,7 @@ def test_ha_entities_filter(hub):
 
 
 def test_me_works_while_ha_is_unreachable(hub):
-    from ha import HAError
+    from rustapp import HAError
 
     def down(*a, **k):
         raise HAError("down")
@@ -78,3 +78,8 @@ def test_grants_carry_user_name_and_active(hub):
     assert (g["user_name"], g["active"]) == ("Ben", False)
     hub.ha.s["schedule.workday"]["state"] = "on"
     assert hub.req("GET", "/api/grants", user=ADMIN)[1][0]["active"] is True
+
+
+def test_a_person_without_a_display_name_is_shown_with_the_user_name(hub):
+    headers = {"X-Remote-User-Id": ADMIN, "X-Remote-User-Name": "sam"}
+    assert hub.req("GET", "/api/me", headers=headers)[1]["name"] == "sam"

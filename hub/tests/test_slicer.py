@@ -1,0 +1,177 @@
+"""The slicer part of the hub over HTTP: model uploads, engine files, filament presets, and browser G-code packed as a slice."""
+import http.client
+import json
+import zipfile
+
+import pytest
+
+from hubfakes import ADMIN, SERIAL, FakeBridge
+
+PRESETS = {"model": "H2S", "machine": {"name": "Bambu Lab H2S 0.4 nozzle", "printable_area": ["0x0", "350x0", "350x320", "0x320"]},
+           "process": {q: {"name": "proc " + q} for q in ("good", "better", "best")},
+           "filaments": [{"name": "Generic PETG", "id": "GFG99", "type": "PETG", "n": 9, "config": {"name": "Generic PETG"}},
+                         {"name": "Acme PETG HF @BBL H2S", "id": "GFG02", "type": "PETG", "n": 1, "config": {"name": "Acme PETG HF"}},
+                         {"name": "Acme PLA Matte @BBL H2S", "id": "GFX01", "type": "PLA", "n": 1, "config": {"name": "Acme PLA Matte"}},
+                         {"name": "Generic PLA", "id": "GFL99", "type": "PLA", "n": 9, "config": {"name": "Generic PLA"}}]}
+PRESETS_06 = dict(PRESETS, machine={"name": "Bambu Lab H2S 0.6 nozzle", "printable_area": ["0x0", "350x0", "350x320", "0x320"]},
+                  process={q: {"name": "proc06 " + q} for q in ("good", "better", "best")},
+                  filaments=PRESETS["filaments"] + [{"name": "Acme PA-CF @BBL H2S 0.6 nozzle", "id": "GFN05", "type": "PA-CF", "n": 1,
+                                                    "config": {"required_nozzle_HRC": ["40"]}}])
+
+# AMS 1: PETG with a known profile, PLA with an unknown one, and an empty slot.
+AMS = [{"id": "0", "tray": [
+    {"id": "0", "tray_type": "PETG", "tray_color": "ADB1B2FF", "tray_info_idx": "GFG02", "tray_sub_brands": "PETG HF"},
+    {"id": "1", "tray_type": "PLA", "tray_color": "BB3D43FF", "tray_info_idx": "GFA01", "tray_sub_brands": "PLA Matte"},
+    {"id": "2"}]}]
+
+
+def request(hub, method, path, raw=None):
+    c = http.client.HTTPConnection("127.0.0.1", hub.port, timeout=20)
+    c.request(method, path, raw, {"X-Remote-User-Id": ADMIN})
+    r = c.getresponse()
+    return r, r.read()
+
+
+def call(hub, method, path, raw=None):
+    r, body = request(hub, method, path, raw)
+    return r.status, body
+
+
+@pytest.fixture
+def app(hub):
+    engine = hub.tmp / "engine"
+    (engine / "presets").mkdir(parents=True)
+    (engine / "presets" / "H2S.json").write_text(json.dumps(PRESETS))
+    (engine / "presets" / "H2S-0.6.json").write_text(json.dumps(PRESETS_06))
+    (engine / "version.json").write_text('{"tag": "t"}')
+    (engine / "t").mkdir()
+    (engine / "t" / "engine-mt.wasm").write_bytes(b"\0asm")
+    hub.setup_printers()
+    FakeBridge.ams = AMS
+    return hub
+
+
+FILAMENT = "/api/engine/filament?serial=" + SERIAL
+
+
+def gcode_query(**kw):
+    q = {"serial": SERIAL, "quality": "better", "tray": "0:0", "bed": "High Temp Plate", "filament": "Acme PETG HF @BBL H2S",
+         "seconds": "1234", "grams": "5.5", "metres": "1.8", "engine": "mt", "slice_s": "12.3"}
+    q.update(kw)
+    return "&".join("%s=%s" % (k, v.replace(" ", "%20").replace("@", "%40")) for k, v in q.items())
+
+
+def test_browser_gcode_becomes_a_normal_slice(app):
+    gcode = b"; printer_model = Bambu Lab H2S\n; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n; FEATURE: Outer wall\nG1 X10 Y10\nG1 X30 Y10 E1\n"
+    jid = json.loads(call(app, "POST", "/api/jobs?name=Fan.stl", raw=b"solid x")[1])["id"]
+    status, raw = call(app, "POST", "/api/jobs/%s/gcode?%s" % (jid, gcode_query()), raw=gcode)
+    assert status == 200, raw
+    job = json.loads(raw)
+    assert job["state"] == "done" and job["info"]["seconds"] == 1234 and job["info"]["grams"] == 5.5
+    assert job["info"]["has_png"] is False and job["settings"]["filament"] == "Acme PETG HF @BBL H2S"
+    assert call(app, "GET", "/api/jobs/%s/plate.gcode" % jid)[1] == gcode
+    with zipfile.ZipFile(job_result(app, jid)) as z:
+        settings = json.loads(z.read("Metadata/project_settings.config"))
+        assert z.read("Metadata/plate_1.gcode") == gcode and 'value="O1S"' in z.read("Metadata/slice_info.config").decode()
+    assert settings["curr_bed_type"] == "High Temp Plate"  # Orca refuses PETG without a plate
+
+
+def job_result(app, jid):
+    return next((app.tmp / "jobs" / jid / "out").glob("*.gcode.3mf"))
+
+
+def test_browser_gcode_rejects_bad_requests(app):
+    jid = json.loads(call(app, "POST", "/api/jobs?name=steps.stl", raw=b"x")[1])["id"]
+    assert call(app, "POST", "/api/jobs/%s/gcode?%s" % (jid, gcode_query(tray="0:2")), raw=b"G1")[0] == 400
+    assert call(app, "POST", "/api/jobs/%s/gcode?%s" % (jid, gcode_query(quality="ultra")), raw=b"G1")[0] == 400
+    assert call(app, "POST", "/api/jobs/%s/gcode?%s" % (jid, gcode_query(filament="Nope")), raw=b"G1")[0] == 400
+    assert call(app, "POST", "/api/jobs/%s/gcode?%s" % (jid, gcode_query(seconds="x")), raw=b"G1")[0] == 400
+    assert call(app, "POST", "/api/jobs/%s/gcode?%s" % (jid, gcode_query()), raw=b"")[0] == 413
+    assert call(app, "POST", "/api/jobs/aaaaaaaaaaaa/gcode?%s" % gcode_query(), raw=b"G1")[0] == 404
+
+
+def test_filament_follows_the_trays_profile_id_else_generic(app):
+    assert json.loads(call(app, "GET", FILAMENT + "&tray=0:0")[1]) == {"filament": "Acme PETG HF @BBL H2S"}
+    assert json.loads(call(app, "GET", FILAMENT + "&tray=0:1")[1]) == {"filament": "Generic PLA"}  # idx unknown
+    assert call(app, "GET", FILAMENT + "&tray=0:2")[0] == 400
+
+
+def test_library_spool_slices_with_a_preset_named_like_it(app):
+    spool = "type=PLA&brand=Acme&name=PLA%20Matte&colour=112233&spool=777"
+    assert json.loads(call(app, "GET", FILAMENT + "&" + spool)[1]) == {"filament": "Acme PLA Matte @BBL H2S"}
+    other = "type=PLA&brand=Nobody&name=Silk&colour=112233"
+    assert json.loads(call(app, "GET", FILAMENT + "&" + other)[1]) == {"filament": "Generic PLA"}
+    assert call(app, "GET", FILAMENT)[0] == 400  # neither tray nor spool
+    jid = json.loads(call(app, "POST", "/api/jobs?name=Fan.stl", raw=b"solid x")[1])["id"]
+    q = gcode_query(filament="Acme PLA Matte @BBL H2S").replace("tray=0:0", spool)
+    status, raw = call(app, "POST", "/api/jobs/%s/gcode?%s" % (jid, q), raw=b"G1 X1\n")
+    assert status == 200, raw
+    s = json.loads(raw)["settings"]
+    assert s["tray"]["ams"] is None and s["tray"]["colour"] == "#112233" and s["tray"]["spool_id"] == "777"
+    assert s["filament"] == "Acme PLA Matte @BBL H2S"
+
+
+def test_engine_files_and_isolation_headers(app):
+    r, _ = request(app, "GET", "/engine/t/engine-mt.wasm")
+    assert r.headers["Content-Type"] == "application/wasm" and "immutable" in r.headers["Cache-Control"]
+    assert r.headers["Cross-Origin-Opener-Policy"] == "same-origin"
+    assert r.headers["Cross-Origin-Embedder-Policy"] == "require-corp"
+    assert r.headers["Document-Isolation-Policy"] == "isolate-and-require-corp"
+    assert r.headers["Cross-Origin-Resource-Policy"] == "same-origin"
+    assert request(app, "GET", "/engine/version.json")[0].headers["Cache-Control"] == "no-cache"
+    assert call(app, "GET", "/engine/../../etc/passwd")[0] == 404
+    assert call(app, "GET", "/engine/nothing")[0] == 404
+
+
+def test_upload_keeps_the_model_and_the_server_does_not_slice(app):
+    jid = json.loads(call(app, "POST", "/api/jobs?name=a.stl", raw=b"solid x\nendsolid x\n")[1])["id"]
+    assert json.loads(call(app, "GET", "/api/jobs/" + jid)[1])["state"] == "uploaded"
+    assert call(app, "GET", "/api/jobs/%s/model" % jid) == (200, b"solid x\nendsolid x\n")  # Reslice downloads it again
+    assert call(app, "GET", "/api/jobs/000000000000/model")[0] == 404
+    assert call(app, "POST", "/api/jobs/%s/slice" % jid)[0] == 404  # no body: the server answers 404 without reading one
+    assert call(app, "POST", "/api/jobs?name=a.exe", raw=b"x")[0] == 400
+
+
+def slice_with(app, **query):
+    jid = json.loads(call(app, "POST", "/api/jobs?name=Fan.stl", raw=b"solid x")[1])["id"]
+    status, raw = call(app, "POST", "/api/jobs/%s/gcode?%s" % (jid, gcode_query(**query)), raw=b"G1 X1\n")
+    return status, raw, job_result(app, jid) if status == 200 else None
+
+
+def packed(path):
+    with zipfile.ZipFile(path) as z:
+        return z.read("Metadata/slice_info.config").decode(), json.loads(z.read("Metadata/project_settings.config"))
+
+
+def test_a_slice_uses_the_presets_of_its_nozzle(app):
+    status, raw, path = slice_with(app, nozzle="0.6", filament="Acme PETG HF @BBL H2S")
+    assert status == 200, raw
+    job = json.loads(raw)
+    info, settings = packed(path)
+    assert job["nozzle"] == "0.6" and job["settings"]["printer"] == "Bambu Lab H2S 0.6 nozzle"
+    assert job["settings"]["process"] == "0.24mm Balanced Quality @BBL H2S 0.6 nozzle"
+    assert settings["printer_settings_id"] == "Bambu Lab H2S 0.6 nozzle" and settings["print_settings_id"] == "proc06 better"
+    assert 'key="nozzle_diameters" value="0.6"' in info
+
+
+def test_a_slice_without_a_nozzle_is_the_04_slice(app):
+    status, raw, path = slice_with(app)
+    job = json.loads(raw)
+    info, settings = packed(path)
+    assert status == 200 and job["nozzle"] == "0.4" and settings["printer_settings_id"] == "Bambu Lab H2S 0.4 nozzle"
+    assert 'key="nozzle_diameters" value="0.4"' in info
+
+
+def test_a_nozzle_without_profiles_is_refused(app):
+    assert slice_with(app, nozzle="0.5")[0] == 400
+    assert call(app, "GET", FILAMENT + "&tray=0:0&nozzle=0.5")[0] == 400
+
+
+def test_filament_presets_come_from_the_nozzles_file_and_hardened_ones_skip_stainless(app):
+    cf = FILAMENT + "&type=PA-CF&brand=Acme&name=PA-CF&colour=112233&nozzle=0.6"
+    assert json.loads(call(app, "GET", cf)[1]) == {"filament": "Acme PA-CF @BBL H2S 0.6 nozzle"}  # only the 0.6 file has it
+    assert json.loads(call(app, "GET", cf + "&nozzle_type=hardened_steel")[1]) == {"filament": "Acme PA-CF @BBL H2S 0.6 nozzle"}
+    status, raw = call(app, "GET", cf + "&nozzle_type=stainless_steel")
+    assert status == 400 and b"needs a hardened steel nozzle" in raw
+    plain = FILAMENT + "&tray=0:0&nozzle=0.6&nozzle_type=stainless_steel"
+    assert call(app, "GET", plain)[0] == 200  # PETG does not need one

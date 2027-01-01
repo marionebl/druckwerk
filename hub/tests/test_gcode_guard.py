@@ -1,7 +1,7 @@
 import os
 import zipfile
 
-from gcode_guard import check_gcode_3mf, file_nozzle
+from rustlink import call
 
 MODEL_H2S = "Bambu Lab H2S"  # a real `; printer_model` value
 
@@ -13,7 +13,7 @@ def check(tmp_path, body, model="H2S", use_ams=True):
     p = tmp_path / "x.gcode.3mf"
     with zipfile.ZipFile(p, "w") as z:
         z.writestr("Metadata/plate_1.gcode", HEAD + body)
-    return check_gcode_3mf(str(p), model, use_ams)
+    return call("guard.check", str(p), model, use_ams)
 
 
 def test_good(tmp_path):
@@ -46,7 +46,7 @@ def test_model_names_and_not_a_3mf(tmp_path):
     assert "P1S" in check(tmp_path, LOAD + "M104 S200\nG1 E5\n", model="P1S")[0]
     bad = tmp_path / "n.gcode.3mf"
     bad.write_bytes(b"nope")
-    assert "Cannot read" in check_gcode_3mf(str(bad), "H2S")[0]
+    assert "Cannot read" in call("guard.check", str(bad), "H2S", True)[0]
 
 
 def test_file_nozzle_reads_the_header_of_a_real_slice(tmp_path):
@@ -54,7 +54,7 @@ def test_file_nozzle_reads_the_header_of_a_real_slice(tmp_path):
     for name in ("h2s_arcs", "orca_multi_object"):
         with zipfile.ZipFile(str(tmp_path / (name + ".3mf")), "w") as z:  # extruder_nozzle_diameter must not be taken for it
             z.write(os.path.join(here, name + ".gcode"), "Metadata/plate_1.gcode")
-        assert file_nozzle(str(tmp_path / (name + ".3mf"))) == "0.4"
+        assert call("guard.nozzle", str(tmp_path / (name + ".3mf"))) == "0.4"
 
 
 def test_file_nozzle_normalises_and_takes_the_first_extruder(tmp_path):
@@ -62,9 +62,9 @@ def test_file_nozzle_normalises_and_takes_the_first_extruder(tmp_path):
         p = tmp_path / "n.gcode.3mf"
         with zipfile.ZipFile(p, "w") as z:
             z.writestr("Metadata/plate_1.gcode", "".join(l + "\n" for l in lines))
-        return file_nozzle(str(p))
+        return call("guard.nozzle", str(p))
     assert nozzle("; nozzle_diameter = 0.60") == "0.6"
     assert nozzle("; nozzle_diameter = 0.4,0.4") == "0.4"
     assert nozzle("; extruder_nozzle_diameter = 0.4") is None
     assert nozzle("; EXECUTABLE_BLOCK_START", "; nozzle_diameter = 0.4") is None  # only the header counts
-    assert file_nozzle(str(tmp_path / "missing.3mf")) is None
+    assert call("guard.nozzle", str(tmp_path / "missing.3mf")) is None

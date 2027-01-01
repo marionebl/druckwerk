@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from hubfakes import ADMIN, OTHER, SERIAL, USER, st, wait_threads
+from hubfakes import ADMIN, OTHER, SERIAL, USER, st
 
 RECIPIENTS = {"person.ada": "notify.mobile_app_ada", "person.ben": "mobile_app_ben", "person.cy": "mobile_app_cy",
               "person.far": "mobile_app_far", "person.gone": "mobile_app_gone"}
@@ -51,15 +51,15 @@ def test_options_are_internal_stored_and_validated(hub):
     assert status == 200 and body == {"recipients": RECIPIENTS}
     for bad in ({"recipients": []}, {"recipients": {"person.a": 1}}, {}, {"recipients": {"": "x"}}):
         assert hub.req("PUT", "/api/integration/options", bad, secret=True)[0] == 400
-    assert hub.app.notifier.options["recipients"] == RECIPIENTS  # a refused push changes nothing
+    assert hub.app.notifier.recipients() == RECIPIENTS  # a refused push changes nothing
     with open(os.path.join(hub.tmp, "data", "integration.json")) as f:
         assert json.load(f) == {"recipients": RECIPIENTS}
 
 
 def test_options_survive_a_restart(hub):
     push(hub)
-    from notify import Notifier
-    assert Notifier(hub.app).options["recipients"] == RECIPIENTS
+    hub.restart()
+    assert hub.app.notifier.recipients() == RECIPIENTS
 
 
 def test_job_done_with_a_next_job_asks_admins_who_are_home_to_start_it(hub):
@@ -124,7 +124,7 @@ def test_a_review_job_notifies_the_admins_that_it_is_ready_for_review(hub):
 def button(hub, second, user=ADMIN):
     """Press the button of the notification for `second`, as the phone's owner `user`."""
     hub.app.notifier.on_action({"action": "DRUCKWERK_START_%s_%s" % (SERIAL, second["id"])}, user)
-    wait_threads("druckwerk-start")
+    hub.app.wait_idle()
 
 
 def states(hub):
@@ -185,7 +185,7 @@ def test_other_actions_and_a_refused_start_are_ignored(hub):
     hub.app.notifier.on_action({"action": "SOMETHING_ELSE"}, ADMIN)
     hub.app.notifier.on_action({"action": "DRUCKWERK_START_" + SERIAL}, ADMIN)  # the old form: refused
     hub.app.notifier.on_action({"action": "DRUCKWERK_START_%s_abcdef123456" % SERIAL}, ADMIN)  # nothing queued
-    wait_threads("druckwerk-start")
+    hub.app.wait_idle()
     assert hub.sent() == []
 
 

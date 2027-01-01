@@ -2,8 +2,7 @@ import json
 
 import pytest
 
-from queue_engine import QueueError
-from queue_registry import Registry
+from rustlink import QueueError, Registry
 
 
 def test_an_old_single_nozzle_becomes_the_first_library_entry(tmp_path):

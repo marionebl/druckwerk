@@ -13,10 +13,10 @@ cleanup() { docker logs $IMG 2>&1 | tail -15; docker rm -f $IMG >/dev/null 2>&1 
 trap cleanup EXIT
 run_hub() {  # $1 data dir; the container runs only the hub (the bridge is the mock)
   docker rm -f $IMG >/dev/null 2>&1 || true
-  docker run -d --rm --name $IMG --network host -v "$1:/data" ${E2E_DOCKER_ARGS:-} --entrypoint python3 \
+  docker run -d --rm --name $IMG --network host -v "$1:/data" ${E2E_DOCKER_ARGS:-} --entrypoint druckwerk \
     -e SLICER_PORT=18813 -e DW_PORT=18811 -e SLICER_SENDER_URL=http://127.0.0.1:18811 -e SLICER_CORE_URL=http://127.0.0.1:18811/core \
     -e HUB_SUPERVISOR_URL=http://127.0.0.1:18811/supervisor -e HUB_HA_WS=ws://127.0.0.1:18812/websocket -e HUB_HOSTNAME=hub-e2e \
-    -e HUB_INGRESS_IPS=127.0.0.1 -e SLICER_JOBS=/tmp/jobs -e SLICER_SHARE=/tmp/share -e SUPERVISOR_TOKEN=tok $IMG -I /srv/hub.py >/dev/null
+    -e HUB_INGRESS_IPS=127.0.0.1 -e SLICER_JOBS=/tmp/jobs -e SLICER_SHARE=/tmp/share -e SUPERVISOR_TOKEN=tok $IMG hub >/dev/null
   for _ in $(seq 100); do curl -fs http://127.0.0.1:18813/index.html >/dev/null 2>&1 && return; sleep 0.2; done
   echo "FAIL: the hub did not start" >&2; exit 1
 }

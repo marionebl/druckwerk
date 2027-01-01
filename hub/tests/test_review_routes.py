@@ -5,8 +5,8 @@ import zipfile
 
 import pytest
 
-import actions
 from hubfakes import ADMIN, GCODE, OTHER, SERIAL, SLICE_INFO, USER
+from rustlink import call
 
 ACT = "X-Druckwerk-Act-As"
 SPOT = {"variant": "better", "layer": 12, "z": 2.4, "x": 120.5, "y": 88.0, "rect": None, "object": "clip", "feature": "Outer wall",
@@ -203,14 +203,14 @@ def test_get_review_follows_the_users_rules_and_is_read_only(hub):
     job = new(hub)
     assert tool(hub, "druckwerk_get_review", {"job_id": job["id"]}, user=OTHER)[0] == 403
     assert tool(hub, "druckwerk_get_review", {"job_id": "0" * 12})[0] == 404
-    t = {t["name"]: t for t in actions.manifest()["llm"]["tools"]}["druckwerk_get_review"]
+    t = {t["name"]: t for t in call("manifest")["llm"]["tools"]}["druckwerk_get_review"]
     assert t["annotations"]["read_only"] is True and t["parameters"]["required"] == ["job_id"]
     plain = hub.queue_job()
     assert tool(hub, "druckwerk_get_review", {"job_id": plain["id"]})[1]["result"]["review"] is None
 
 
 def test_the_manifest_keeps_the_formats_the_integration_reads(hub):
-    tools = {t["name"]: t for t in actions.manifest()["llm"]["tools"]}
+    tools = {t["name"]: t for t in call("manifest")["llm"]["tools"]}
     props = tools["druckwerk_add_to_queue"]["parameters"]["properties"]
     assert props["review"] == {"type": "boolean", "description": props["review"]["description"]}
     assert props["default"]["type"] == "string"
@@ -219,5 +219,5 @@ def test_the_manifest_keeps_the_formats_the_integration_reads(hub):
     assert {k: p["type"] for k, p in v["items"]["properties"].items()} == {"id": "string", "label": "string", "file": "string"}
     assert tools["druckwerk_approve_job"]["parameters"]["properties"]["variant"]["type"] == "string"
     assert tools["druckwerk_reject_job"]["parameters"]["properties"]["note"]["type"] == "string"
-    by = {a["name"]: a for a in actions.manifest()["actions"]}
+    by = {a["name"]: a for a in call("manifest")["actions"]}
     assert by["add_to_queue"]["fields"]["variants"]["selector"] == {"object": {}} and "get_review" in by

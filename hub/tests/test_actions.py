@@ -1,11 +1,12 @@
 """Actions and LLM tools of the integration: the real app behind its HTTP routes, fake HA and bridge."""
+import hashlib
 import json
 import os
 
 import pytest
 
-import actions
 from hubfakes import ADMIN, SERIAL, SERIAL2, USER, make_3mf
+from rustlink import call
 
 ACT = "X-Druckwerk-Act-As"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -18,6 +19,8 @@ def hub(hub, tmp_path):
     hub.setup_printers()
     hub.seed_share()
     return hub
+
+SNAPSHOT_KEEP = 20  # per printer
 
 
 def post(hub, path, data=None, user=None, secret=True):
@@ -188,12 +191,12 @@ def test_camera_snapshot_is_saved_in_media(hub):
 
 def test_snapshots_are_pruned_per_printer(hub):
     folder = hub.media / "druckwerk"
-    for i in range(actions.SNAPSHOT_KEEP + 3):
+    for i in range(SNAPSHOT_KEEP + 3):
         (folder / f"{SERIAL}-2020010{i:02d}.jpg").write_bytes(b"x")
     (folder / f"{SERIAL2}-20200101.jpg").write_bytes(b"x")
     ok(act(hub, "camera_snapshot", {"printer": SERIAL}))
     names = os.listdir(folder)
-    assert len([n for n in names if n.startswith(SERIAL)]) == actions.SNAPSHOT_KEEP and f"{SERIAL2}-20200101.jpg" in names
+    assert len([n for n in names if n.startswith(SERIAL)]) == SNAPSHOT_KEEP and f"{SERIAL2}-20200101.jpg" in names
 
 
 def test_camera_needs_a_grant(hub):
@@ -285,15 +288,11 @@ def manifest(hub):
     return body
 
 
-def test_manifest_has_a_stable_revision_that_follows_the_content(hub, monkeypatch):
+def test_manifest_has_a_stable_revision_that_follows_the_content(hub):
     first, second = manifest(hub), manifest(hub)
     assert first == second and first["api_version"] == 1 and len(first["revision"]) == 12
     body = {k: v for k, v in first.items() if k != "revision"}
-    assert first["revision"] == actions.revision(body)
-    monkeypatch.setitem(actions.ACTIONS["get_queue"], "description", "Changed.")
-    changed = manifest(hub)
-    assert changed["revision"] != first["revision"]
-    assert next(a for a in changed["actions"] if a["name"] == "get_queue")["description"] == "Changed."
+    assert first["revision"] == hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:12]
 
 
 def test_events_carry_the_manifest_revision(hub):
@@ -340,7 +339,7 @@ def test_manifest_matches_the_golden_contract(hub):
 def test_manifest_equals_the_integration_fixture():
     """tests/fixtures/manifest.json is what the integration tests load; it must follow the app."""
     with open(os.path.join(HERE, "..", "..", "tests", "fixtures", "manifest.json")) as f:
-        assert actions.manifest() == json.load(f)
+        assert call("manifest") == json.load(f)
 
 
 def test_add_to_queue_takes_a_source_model(hub):

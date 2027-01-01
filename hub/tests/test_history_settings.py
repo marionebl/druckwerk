@@ -2,7 +2,7 @@
 import os
 import shutil
 
-import slice_settings
+from rustlink import call
 from hubfakes import ADMIN, HERE, OTHER, SERIAL, USER, FakeBridge, task
 
 FIXTURE = os.path.join(HERE, "fixtures", "settings.gcode.3mf")  # anonymized: no serials, accounts or ids
@@ -110,6 +110,6 @@ def test_no_file_no_new_job(hub):
 
 
 def test_settings_module_reads_the_fixture():
-    d = slice_settings.read(FIXTURE)
+    d = call("slice_settings.read", FIXTURE)
     assert d["plate"]["prediction"] == "7440" and d["slicer"] == "02.09.02.62"
-    assert slice_settings.read(os.path.join(HERE, "fixtures", "slice_info.config")) is None
+    assert call("slice_settings.read", os.path.join(HERE, "fixtures", "slice_info.config")) is None

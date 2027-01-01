@@ -1,7 +1,7 @@
 """AMS drying as a queue job kind: it uses the same queue, busy checks and start path as a print."""
 import pytest
 
-from queue_engine import Queue, QueueError
+from rustlink import Queue, QueueError
 
 F = "a.gcode.3mf"
 DRY = {"ams_id": 0, "temp": 55, "hours": 8, "filament": "PLA"}

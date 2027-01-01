@@ -66,7 +66,7 @@ def test_one_open_request_per_job(hub):
 
 def test_a_user_without_a_grant_sees_no_requests(hub):
     ask(hub)
-    hub.app.grants.items.clear()
+    hub.app.grants.clear()
     assert hub.req("GET", "/api/load-requests", user=OTHER)[1] == []
 
 
@@ -83,7 +83,7 @@ def test_the_library_showing_the_spool_in_the_printer_closes_the_request(hub):
     hub.now += 31
     hub.req("GET", "/api/spools", user=ADMIN)
     assert hub.req("GET", "/api/load-requests", user=ADMIN)[1] == []
-    hub.app.loads.__init__(hub.app.data_dir)  # the closing was saved
+    hub.restart()  # the closing was saved
     assert hub.app.loads.items == []
 
 

@@ -1,9 +1,6 @@
-import re
-
 import pytest
 
-from queue_access import Access, Caller, Forbidden, Grants
-from queue_routes import make_routes
+from rustlink import Access, Caller, Forbidden, Grants
 
 PAST, FUTURE = "1970-01-01T00:00:00+00:00", "2100-01-01T00:00:00+00:00"
 USERS = {"ha": {"name": "ha", "is_admin": True}, "u1": {"name": "u1", "is_admin": False},
@@ -30,25 +27,6 @@ def grant(acc, user, printer="S1", **kw):
 
 def titles(q):
     return [j["file"] for j in q.jobs]
-
-
-def test_missing_identity_is_401_and_internal_flag_bypasses(make, acc):
-    class H:
-        headers = {}
-        out = None
-
-        def json(self):
-            return {}
-
-        def send(self, s, b):
-            self.out = (s, b)
-    route = [r for r in make_routes(make, acc) if r[0] == "GET" and r[1] == "/api/queue"][0]
-    h = H()
-    route[2](h, None, {})
-    assert h.out[0] == 401
-    h = H()
-    make_routes(make, acc, lambda h: True)[0][2](h, None, {})
-    assert h.out[0] == 200 and h.out[1]["printers"]  # internal sees every printer
 
 
 def test_no_grant_cannot_write_and_sees_nothing(make, acc):
@@ -217,30 +195,3 @@ def test_view_shows_owner_names_for_granted_printers(acc):
     acc.as_("ha").add(F("b"), target="S2")
     snap = acc.as_("u1").snapshot()
     assert [j["owner_name"] for j in snap["jobs"]] == ["U1"] and [p["serial"] for p in snap["printers"]] == ["S1"]
-
-
-def test_grants_routes_admin_only(make, acc):
-    class H:
-        def __init__(self, uid, body=None):
-            self.headers, self.body, self.out = {"X-Remote-User-Id": uid}, body or {}, None
-
-        def json(self):
-            return self.body
-
-        def send(self, s, b):
-            self.out = (s, b)
-
-    def call(uid, method, path, body=None):
-        h = H(uid, body)
-        for meth, rx, fn in make_routes(make, acc):
-            m = re.fullmatch(rx, path)
-            if meth == method and m:
-                fn(h, m, {})
-                return h.out
-    assert call("u1", "GET", "/api/grants")[0] == 403
-    st, g = call("ha", "POST", "/api/grants", {"user_id": "u1", "printer": "S1", "role": "user"})
-    assert st == 200
-    assert call("u1", "POST", "/api/grants", {"user_id": "u1", "printer": "S1"})[0] == 403
-    assert call("u1", "DELETE", "/api/grants/" + g["id"])[0] == 403
-    assert call("ha", "DELETE", "/api/grants/" + g["id"])[0] == 200
-    assert call("ha", "GET", "/api/grants")[1] == []

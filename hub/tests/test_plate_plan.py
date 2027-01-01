@@ -8,10 +8,7 @@ import zipfile
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import plate_layout as pl  # noqa: E402
-import plate_plan  # noqa: E402
-from queue_engine import Queue, QueueError  # noqa: E402
-from queue_registry import Registry  # noqa: E402
+from rustlink import PlatePlan, Queue, QueueError, Registry, call  # noqa: E402
 from test_plate_layout import FIXTURE, make_3mf  # noqa: E402
 
 BIG, SMALL = "big.gcode.3mf", "small.gcode.3mf"
@@ -21,7 +18,7 @@ S = "S1"
 def scaled(text, f):
     """The fixture's job at a fraction of its size (body and bed leveling area, about its centre): small enough to share a plate."""
     lines = text.split("\n")
-    s, e = pl._sections(lines)
+    s, e = call("layout.sections", text)
 
     def pos(m, c):
         return "%s%.3f" % (m.group(1), c + (float(m.group(2)) - c) * f)
@@ -56,7 +53,7 @@ class Env:
         reg.put(S, name="One", model="H2S", account="a", prefix="one")
         reg.put("S2", name="Two", model="H2S", account="a", prefix="two")
         self.states = {"sensor.one_print_status": "idle", "sensor.two_print_status": "idle"}
-        self.plan = plate_plan.PlatePlan(str(tmp_path), self.share, lambda: self.now)
+        self.plan = PlatePlan(str(tmp_path), self.share, lambda: self.now)
         self.q = Queue(reg, str(tmp_path), self.states.get, lambda *a: None, clock=lambda: self.now, send_print=self.send, planner=self.plan)
 
     def send(self, data):
@@ -147,9 +144,9 @@ def test_a_busy_jobs_objects_count_for_the_next_job(env):
     assert nxt["status"] == "ready" and {x["name"] for x in nxt["leftovers"]} == {"s1"}
 
 
-def test_a_job_that_is_still_measured_blocks_those_behind_it(env, monkeypatch):
+def test_a_job_that_is_still_measured_blocks_those_behind_it(env):
     empty_plate(env)
-    monkeypatch.setattr(env.plan, "_work", lambda: None)  # the worker never answers
+    env.plan.stop_measuring()  # the worker never answers
     env.add(SMALL)
     env.add(BIG)
     jobs = env.q.snapshot()["jobs"]
@@ -168,7 +165,7 @@ def test_a_waiting_job_for_any_printer_is_ready_only_on_an_empty_plate(env):
 def test_the_layout_is_cached_on_disk_by_name_size_and_time(env, tmp_path):
     env.add(SMALL)
     env.measured(SMALL)
-    again = plate_plan.PlatePlan(str(tmp_path), env.share)
+    again = PlatePlan(str(tmp_path), env.share)
     assert again.layout_of(SMALL)[0] == "ready"  # no worker needed: read from disk
     assert "low_travels" not in again.layout_of(SMALL)[1]["fixed"]
     os.utime(os.path.join(env.share, SMALL), (1, 1))  # another file under the same name
@@ -198,25 +195,24 @@ def test_a_start_beside_a_leftover_sends_the_shifted_file_and_freezes_the_placem
     assert p["status"] == "ready" and (p["dx"], p["dy"]) != (0, 0) and p["leftovers"][0]["name"] == "s1"
     with zipfile.ZipFile(os.path.join(env.share, name)) as z:
         text = z.read("Metadata/plate_1.gcode").decode()
-    assert pl.verify(text, p["leftovers"], p["clearance"]) == []
+    assert call("layout.verify", text, p["leftovers"], p["clearance"]) == []
     env.finish(job)  # done
     assert not os.path.exists(os.path.join(env.share, name))
     assert os.path.exists(os.path.join(env.share, SMALL))  # the original stays until it is settled
     assert env.q.history[-1]["placement"]["leftovers"][0]["name"] == "s1"
 
 
-def test_a_failed_verification_refuses_the_start_with_the_problem(env, monkeypatch):
-    empty_plate(env)
+def test_a_failed_verification_refuses_the_start_with_the_problem(env):
+    text = scaled(open(FIXTURE).read(), 0.7).replace("; MACHINE_END_GCODE_START\n", "; MACHINE_END_GCODE_START\nG1 X30 Y30 E1\n")
+    make_3mf(os.path.join(env.share, SMALL), text)  # its end G-code extrudes at a fixed spot, where the old part is
+    env.plan.set_state(S, "parts", "test", [{"job_id": "x", "name": "x", "hull": [[10, 10], [60, 10], [60, 60], [10, 60]], "z": 20}])
     env.add(SMALL)
-    env.add(SMALL)
-    env.finish(start(env))
-    monkeypatch.setattr(pl, "verify", lambda text, leftovers, clearance: ["line 7: travel 3.0 mm from a leftover"])
-    with pytest.raises(QueueError, match="line 7: travel 3.0 mm from a leftover"):
+    with pytest.raises(QueueError, match="line [0-9]+: .*extruding"):
         start(env)
     (job,) = env.q.jobs
     assert job["state"] == "queued" and "placement" not in job
     assert not [n for n in os.listdir(env.share) if ".dw-" in n]
-    assert len(env.sent) == 1  # only the first job went out
+    assert env.sent == []
 
 
 def test_a_start_that_needs_the_plate_cleared_clears_the_state(env):
@@ -226,9 +222,9 @@ def test_a_start_that_needs_the_plate_cleared_clears_the_state(env):
     assert env.sent[-1]["file"] == BIG and job["placement"]["leftovers"] == []
 
 
-def test_a_start_with_parts_on_the_plate_waits_for_the_measuring(env, monkeypatch):
+def test_a_start_with_parts_on_the_plate_waits_for_the_measuring(env):
     env.plan.set_state(S, "parts", "test", [{"job_id": "x", "name": "x", "hull": [[10, 10], [20, 10], [20, 20]], "z": 5}])
-    monkeypatch.setattr(env.plan, "_work", lambda: None)
+    env.plan.stop_measuring()
     env.add(SMALL)
     with pytest.raises(QueueError, match="still measuring"):
         env.q.start(S, plate_clear=True)
@@ -278,6 +274,6 @@ def test_a_job_cancelled_before_it_started_leaves_the_plate_alone(env):
 
 def test_the_plate_state_survives_a_restart(env, tmp_path):
     env.plan.set_state(S, "parts", "kept", [{"job_id": "x", "name": "x", "hull": [[1, 1], [2, 2], [3, 1]], "z": 3}])
-    again = plate_plan.PlatePlan(str(tmp_path), env.share)
+    again = PlatePlan(str(tmp_path), env.share)
     assert again.plate(S)["state"] == "parts" and again.plate(S)["why"] == "kept"
     assert again.plate("other")["state"] == "unknown"

@@ -17,6 +17,7 @@ mod status;
 mod tasks;
 
 use crate::client::Upstream;
+use crate::http::{Conn, Reply};
 use crate::sync::Locked;
 use config::cfg;
 use std::net::TcpListener;
@@ -54,6 +55,17 @@ fn bad<T>(text: impl Into<String>) -> Result<T, Fail> {
     Err(Fail::Bad(text.into()))
 }
 
+/// Answer a request and log it. Pollers ask every few seconds; an answered poll is not news.
+fn noted(h: &mut Conn) -> Reply {
+    let reply = routes::handle(h);
+    if let Reply::Full { status, .. } = &reply
+        && (h.method != "GET" || *status != 200)
+    {
+        log(&format!("{} {}", h.method, h.path)); // path only, a query may hold private values
+    }
+    reply
+}
+
 pub fn main() {
     let c = cfg();
     plugin::start();
@@ -64,5 +76,5 @@ pub fn main() {
     }
     let listener = TcpListener::bind((c.host.as_str(), c.port)).expect("cannot listen on the bridge port");
     log(&format!("listening on port {}", c.port));
-    crate::http::serve(listener, Duration::from_secs(30), Arc::new(routes::handle), Arc::new(log));
+    crate::http::serve(listener, Duration::from_secs(30), Arc::new(noted), Arc::new(log));
 }

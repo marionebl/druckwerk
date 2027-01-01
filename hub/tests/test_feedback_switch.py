@@ -1,7 +1,7 @@
 """POST /api/feedback (the Claude feedback button) and POST /api/ha/switches (the Create switch button of the grant form)."""
 import json
 
-from ha import HAError
+from rustapp import HAError
 from hubfakes import ADMIN, SERIAL, USER
 
 
@@ -58,12 +58,10 @@ def test_feedback_is_limited_to_10_items_per_user_per_hour(hub):
 
 
 def test_feedback_limit_frees_up_after_an_hour(hub):
-    now = [1000.0]
-    hub.app.clock = lambda: now[0]
     for _ in range(10):
         post_feedback(hub, {"item": "x", "description": "{}"}, USER)
     assert post_feedback(hub, {"item": "x", "description": "{}"}, USER)[0] == 429
-    now[0] += 3601
+    hub.now += 3601
     assert post_feedback(hub, {"item": "x", "description": "{}"}, USER)[0] == 200
 
 
@@ -91,7 +89,7 @@ def test_feedback_reports_an_unreachable_ha_as_502(hub):
         raise HAError("down")
     hub.ha.call_service = down
     st, out = post_feedback(hub, {"item": "x", "description": "{}"})
-    assert st == 502 and out["error"] == "down"
+    assert st == 502 and out["error"] == "Home Assistant answered 500: down"
 
 
 # -- Create switch --

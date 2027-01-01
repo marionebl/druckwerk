@@ -44,11 +44,13 @@ pub struct Conn {
     pub headers: Vec<(String, String)>,
     pub peer: IpAddr,
     reader: BufReader<TcpStream>,
+    /// Body bytes that nobody has read yet.
+    left: u64,
 }
 
 impl Conn {
     /// None when the client closed or sent no HTTP request.
-    fn read(stream: TcpStream) -> io::Result<Option<Conn>> {
+    fn accept(stream: TcpStream) -> io::Result<Option<Conn>> {
         let peer = stream.peer_addr()?.ip();
         let mut reader = BufReader::new(stream);
         let line = head_line(&mut reader)?;
@@ -56,10 +58,11 @@ impl Conn {
         let (Some(method), Some(target)) = (words.next(), words.next()) else { return Ok(None) };
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let path = if path.starts_with("//") { format!("/{}", path.trim_start_matches('/')) } else { path.to_string() };
-        let mut conn = Conn { method: method.into(), path, query: query.into(), headers: vec![], peer, reader };
+        let mut conn = Conn { method: method.into(), path, query: query.into(), headers: vec![], peer, reader, left: 0 };
         loop {
             let line = head_line(&mut conn.reader)?;
             if line.is_empty() {
+                conn.left = conn.content_length().unwrap_or(0);
                 return Ok(Some(conn));
             }
             if conn.headers.len() == HEADERS_MAX {
@@ -83,8 +86,13 @@ impl Conn {
 
     pub fn body(&mut self, length: u64) -> io::Result<Vec<u8>> {
         let mut data = Vec::new();
-        (&mut self.reader).take(length).read_to_end(&mut data)?;
+        self.take(length).read_to_end(&mut data)?;
         Ok(data)
+    }
+
+    /// Read what is left of the body, up to `most`: a client that still sends sees a reset connection, not the answer.
+    pub fn drain(&mut self, most: u64) {
+        _ = io::copy(&mut self.take(most), &mut io::sink());
     }
 
     /// The first value of a query key, decoded; "" when it is missing.
@@ -102,14 +110,25 @@ impl Conn {
     }
 
     fn send(&self, status: u16, ctype: &str, body: &[u8], extra: Vec<(&str, String)>) -> io::Result<()> {
-        let mut headers = vec![
-            ("Content-Type", ctype.to_string()),
-            ("Content-Length", body.len().to_string()),
-            ("Cache-Control", "no-store".to_string()),
-        ];
+        let mut headers = vec![("Content-Type", ctype.to_string()), ("Content-Length", body.len().to_string())];
+        if !extra.iter().any(|(name, _)| *name == "Cache-Control") {
+            headers.push(("Cache-Control", "no-store".to_string()));
+        }
         headers.extend(extra);
         self.start(status, &headers)?;
         self.write(body)
+    }
+}
+
+impl Read for Conn {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let most = buffer.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        if most == 0 {
+            return Ok(0); // a BufReader waits for the client even when asked for nothing
+        }
+        let n = self.reader.read(&mut buffer[..most])?;
+        self.left -= n as u64;
+        Ok(n)
     }
 }
 
@@ -147,6 +166,12 @@ pub fn unquote(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// %XX for everything but letters, digits and `_.-~/`.
+pub fn quote(text: &str) -> String {
+    let safe = |b: u8| b.is_ascii_alphanumeric() || b"_.-~/".contains(&b);
+    text.bytes().map(|b| if safe(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 fn unquote_plus(text: &str) -> String {
     unquote(&text.replace('+', " "))
 }
@@ -170,7 +195,7 @@ pub fn serve(listener: TcpListener, timeout: Duration, handler: Arc<Handler>, lo
             let _ = stream.set_read_timeout(Some(timeout));
             let _ = stream.set_write_timeout(Some(timeout));
             let _ = stream.set_nodelay(true);
-            let Ok(Some(mut conn)) = Conn::read(stream) else { return };
+            let Ok(Some(mut conn)) = Conn::accept(stream) else { return };
             answer(&mut conn, &*handler, &*logger);
             let _ = conn.reader.get_ref().shutdown(Shutdown::Write);
         });
@@ -188,12 +213,8 @@ fn answer(conn: &mut Conn, handler: &Handler, log: &Log) {
         _ => Reply::error(501, "unsupported method"),
     };
     let Reply::Full { status, ctype, body, headers } = reply else { return };
-    let line = format!("{} {}", conn.method, conn.path); // path only, a query may hold private values
-    if conn.method != "GET" || status != 200 {
-        log(&line); // pollers ask every few seconds; an answered poll is not news
-    }
     if conn.send(status, &ctype, &body, headers).is_err() {
-        log(&format!("client went away: {line}"));
+        log(&format!("client went away: {} {}", conn.method, conn.path)); // no query: it may hold private values
     }
 }
 

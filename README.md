@@ -77,7 +77,7 @@ Example with `ha_call_service` (or any REST client: `POST /api/services/druckwer
 
 ## Print guard
 
-Before anything is sent, `druckwerk.print_file` and the Start button check the first plate's G-code (`gcode_guard.py`) and refuse the file, listing every problem, if:
+Before anything is sent, `druckwerk.print_file` and the Start button check the first plate's G-code (`gcode_guard.rs`) and refuse the file, listing every problem, if:
 
 - `; printer_model` is not the target printer's model,
 - there is no AMS filament load (`M620 S<n>A`, `T<n>`, `M621 S<n>A`, n < 255) before the first extruding move (skipped with `use_ams: false`),
@@ -102,17 +102,16 @@ Before anything is sent, `druckwerk.print_file` and the Start button check the f
 ```
 sudo apt-get install libturbojpeg ffmpeg   # JPEG encoding in the camera tests
 pip install -r requirements-test.txt
-(cd hub/server && cargo build && cargo test)   # bridge server (Rust 1.91 or later)
+(cd hub/server && cargo build && cargo test)   # the app's server (Rust 1.91 or later); the suites below run this build
 pytest tests                      # integration (Python 3.14)
-pytest hub/slicer                 # slicer server (browser G-code upload, print, engine files)
-(cd hub/bridge/tests && pytest)   # bridge server end to end, needs the cargo build
+(cd hub/bridge/tests && pytest)   # bridge server end to end
 pytest -p no:homeassistant -p no:socket hub/queue/tests hub/tests
 ```
 
 ## Druckwerk app
 
-`hub/` is the one app to install: it runs the cloud bridge, the browser slicer's server side (`hub/slicer/`: engine files, G-code storage, print)
-and the bridge build (done in the image build, `hub/bridge/`). The bridge server itself is Rust (`hub/server/`). Prebuilt images for aarch64 and amd64 are on ghcr.io, so nothing is built on the Pi.
+`hub/` is the one app to install: it runs the cloud bridge, the queue and the web pages with the slicing engine (built in the image build, `hub/slicer/engine/`),
+and the bridge build (`hub/bridge/`). Its server is one Rust program (`hub/server/`). Prebuilt images for aarch64 and amd64 are on ghcr.io, so nothing is built on the Pi.
 
 1. In Home Assistant: Settings, Apps, App store, menu, Repositories, add `https://github.com/marionebl/druckwerk`.
 2. Install "Druckwerk" and start it. "Druckwerk" appears in the sidebar: log in to your printer cloud account(s) under setup, slice and print from the main page.

@@ -7,7 +7,7 @@ def job(hub, id, file, owner, started, printer=SERIAL, state="done", cost=1.5):
          "state": state, "owner_user_id": owner, "owner_name": (owner or "").upper(), "created_at": started - 5,
          "printer": printer, "started_at": started, "finished_at": started + 600, "cost": cost}
     hub.app.queue.history.append(j)
-    return j
+    return hub.app.queue.history[-1]
 
 
 def scene(hub):
@@ -166,10 +166,10 @@ def test_needs_identity(hub):
 
 
 def test_attribute_closest_start_wins_and_each_job_is_used_once():
-    from history import attribute
+    from rustlink import call
     tasks = [task(1, "cube", 1000), task(2, "cube", 1100)]
     jobs = [{"id": "a", "file": "cube.gcode.3mf", "printer": SERIAL, "started_at": 1090}]
-    assert {t: j["id"] for t, j in attribute(tasks, jobs).items()} == {2: "a"}
+    assert {t: j["id"] for t, j in call("history.attribute", tasks, jobs).items()} == {"2": "a"}
 
 
 def test_a_print_nobody_started_here_names_the_printer_owner_or_keeps_the_old_text(hub):
@@ -207,7 +207,7 @@ def test_history_covers_are_served_by_the_app(hub):
     try:
         scene(hub)
         FakeBridge.tasks[SERIAL][0]["cover_url"] = "http://127.0.0.1:%d/c.jpg" % srv.server_address[1]
-        hub.app._cache.clear()
+        hub.app.clear_cache()
         by = {i["id"]: i for i in items(hub, ADMIN)}
         assert by[3]["cover_url"] == "api/history/3/cover" and by[2]["cover_url"] == ""
         assert hub.req("GET", "/api/history/3/cover", user=ADMIN) == (200, b"CLOUDCOVER")

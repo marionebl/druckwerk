@@ -1,13 +1,11 @@
 import os
 import sys
 
-# QUEUE_IMPL lets the suite run against a stub to show it fails without the implementation.
-sys.path.insert(0, os.environ.get("QUEUE_IMPL") or os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "tests"))  # rustlink
 
 import pytest  # noqa: E402
 
-from queue_engine import Queue  # noqa: E402
-from queue_registry import Registry  # noqa: E402
+from rustlink import Queue, Registry  # noqa: E402
 
 
 class Fake:

@@ -10,9 +10,7 @@ OBJECTS = [{"id": 101, "name": "fan_elbow", "box": [10, 10, 60, 60], "z": 40},
 
 
 @pytest.fixture
-def hub(hub, monkeypatch):
-    import autostart
-    monkeypatch.setattr(autostart, "LIGHT_SETTLE", 0)
+def hub(hub):
     hub.setup_printers()
     hub.ha.s.update({AI: st("2026-12-11")})
     return hub

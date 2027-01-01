@@ -20,8 +20,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
-import progress  # noqa: E402  the hub's own step logic, so the mock cannot drift from it
 PREFIX = "/api/hassio_ingress/MOCKTOKEN/"
 # The browser slices with the WebAssembly engine. The mock serves a built one (version.json, presets/, runtime) from MOCK_ENGINE
 # (see hub/slicer/engine/build.sh); without it New print cannot slice here.
@@ -476,17 +474,26 @@ def visible(ident):
     return list(PRINTERS) if IDENT[ident]["is_admin"] else list(USER_PRINTERS)
 
 
+def start_steps(mode, percent=None, stage=None):
+    """What the hub answers for a start under way; hub/tests/test_progress.py compares it with the hub."""
+    ids = ["upload", "download", "prepare", "print"]
+    at = ids.index("upload" if mode == "sending" else mode)
+    steps = [{"id": id, "state": "done" if i < at else "active" if i == at else "pending", "percent": None, "detail": None}
+             for i, id in enumerate(ids)]
+    steps[at]["percent"] = None if mode == "prepare" else percent
+    steps[at]["detail"] = {"sending": "Uploading", "prepare": stage}.get(mode)
+    return steps
+
+
 def start_out(p):
-    """The steps of a start the hook set up, from hub/progress.py, and the queued job that is being sent."""
+    """The steps of a start the hook set up, and the queued job that is being sent."""
     h = START.get(p["serial"])
     if not h:
         return None, None
-    sending = h["mode"] == "sending"
-    if not sending:
+    if h["mode"] != "sending":
         p["status"] = "prepare"
-    v = {"status": p["status"], "stage": h.get("stage") or "idle", "prepare_percent": h.get("percent") if h["mode"] == "download" else 100}
     job = next((j for j in JOBS if j["state"] == "queued" and j.get("kind") != "dry" and (j["target"] == p["serial"] or (j["target"] == "any" and j["model"] == p["model"]))), None)
-    return progress.steps("a.gcode.3mf" if sending else None, {"stage": "upload", "percent": h.get("percent")}, v), job and job["id"]
+    return start_steps(h["mode"], h.get("percent"), h.get("stage")), job and job["id"]
 
 
 def printer_out(ident, p):
