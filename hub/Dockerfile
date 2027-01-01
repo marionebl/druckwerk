@@ -3,7 +3,7 @@
 ARG BASE=druckwerk-base:local
 
 # The server program. Trixie like the base image, so the C library matches.
-FROM rust:1.100-slim-trixie AS server
+FROM rust:1.101-slim-trixie AS server
 WORKDIR /src
 COPY hub/server/Cargo.toml hub/server/Cargo.lock ./
 COPY hub/server/src ./src
